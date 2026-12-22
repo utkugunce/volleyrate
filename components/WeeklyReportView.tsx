@@ -22,6 +22,7 @@ import {
   getRatingBadgeClasses,
 } from "@/lib/scoring";
 import { VBLineupBaseline } from "@/lib/scoring-vblineup-v2";
+import { TeamMatchRatingV1 } from "@/lib/scoring-team-v1";
 import { VBLineupNormalizedMatch } from "@/lib/vblineup-adapter";
 import {
   buildWeeklyReport,
@@ -38,6 +39,7 @@ interface WeeklyReportViewProps {
   preCtx?: Map<string, PreMatchTeamContext>;
   setterEnrichment?: SetterEnrichmentFile | null;
   setterBaseline?: SetterFrozenBaselineBundle | null;
+  teamRatings?: TeamMatchRatingV1[];
   onOpenMatch: (matchId: string) => void;
   onOpenPlayer: (teamName: string, playerId: string) => void;
 }
@@ -52,6 +54,7 @@ export function WeeklyReportView({
   preCtx,
   setterEnrichment,
   setterBaseline,
+  teamRatings,
   onOpenMatch,
   onOpenPlayer,
 }: WeeklyReportViewProps) {
@@ -68,7 +71,7 @@ export function WeeklyReportView({
         baseline,
         scoutingProfiles,
         minSets,
-        { preCtx, setterEnrichment, setterBaseline }
+        { preCtx, setterEnrichment, setterBaseline, teamRatings }
       ),
     [
       allMatches,
@@ -79,6 +82,7 @@ export function WeeklyReportView({
       preCtx,
       setterEnrichment,
       setterBaseline,
+      teamRatings,
     ]
   );
 
@@ -471,16 +475,33 @@ export function WeeklyReportView({
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-[9px] text-zinc-500 leading-none mb-0.5">
-                    Oyuncu Puan Ort.
-                  </div>
-                  <span
-                    className={`inline-block px-2 py-0.5 rounded-lg border font-mono text-xs font-bold ${getRatingBadgeClasses(
-                      Math.round(t.avgRating)
-                    )}`}
-                  >
-                    {t.avgRating.toFixed(2)}
-                  </span>
+                  {t.teamRatingV1 ? (
+                    <>
+                      <div className="text-[9px] text-cyan-400/90 leading-none mb-0.5">
+                        Takım v1 · Oyuncu {t.avgRating.toFixed(2)}
+                      </div>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-lg border font-mono text-xs font-bold ${getRatingBadgeClasses(
+                          t.teamRatingV1.displayRating
+                        )}`}
+                      >
+                        {t.teamRatingV1.exactRating.toFixed(2)}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-[9px] text-zinc-500 leading-none mb-0.5">
+                        Oyuncu Puan Ort.
+                      </div>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-lg border font-mono text-xs font-bold ${getRatingBadgeClasses(
+                          Math.round(t.avgRating)
+                        )}`}
+                      >
+                        {t.avgRating.toFixed(2)}
+                      </span>
+                    </>
+                  )}
                 </div>
               </button>
             ))}

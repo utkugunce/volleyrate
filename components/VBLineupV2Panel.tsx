@@ -121,6 +121,11 @@ import { CloudSnapshotRecord } from "@/lib/db";
 import { LiberoPilotView } from "./LiberoPilotView";
 import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
 import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
+import {
+  computeAllTeamRatingsV1,
+  TEAM_RATING_ENGINE_VERSION,
+  TeamMatchRatingV1,
+} from "@/lib/scoring-team-v1";
 
 type NavTab =
   | "dashboard"
@@ -888,6 +893,19 @@ export function VBLineupV2Panel() {
     return normalizedMatches.filter((m) => m.competition === leagueFilter);
   }, [normalizedMatches, leagueFilter]);
 
+  // Single shared chronological Team Rating v1 calculation (cached per dataset revision)
+  const allTeamRatings = useMemo(
+    () => computeAllTeamRatingsV1(leagueMatches),
+    [leagueMatches]
+  );
+  const teamRatingIndex = useMemo(() => {
+    const map = new Map<string, TeamMatchRatingV1>();
+    for (const r of allTeamRatings) {
+      map.set(`${r.matchId}::${r.team}`, r);
+    }
+    return map;
+  }, [allTeamRatings]);
+
   const availableWeeks = useMemo(() => {
     const set = new Set<number>();
     for (const m of leagueMatches) {
@@ -1557,6 +1575,12 @@ export function VBLineupV2Panel() {
       (a, b) => b.blocksPerSet - a.blocksPerSet
     )[0];
     const topRatedTeam = teamAnalytics.teams[0];
+    const weekTeamV1Top =
+      dashboardWeek !== null
+        ? [...allTeamRatings]
+            .filter((r) => r.week === dashboardWeek)
+            .sort((a, b) => b.exactRating - a.exactRating)[0] ?? null
+        : null;
 
     return (
       <div className="space-y-3.5 min-w-0">
@@ -1579,6 +1603,39 @@ export function VBLineupV2Panel() {
             Haftalık Raporu Aç →
           </button>
         </div>
+
+        {/* Weekly Best Team (Shared Team Rating v1 Pilot) */}
+        {weekTeamV1Top && (
+          <button
+            type="button"
+            onClick={() => openMatch(weekTeamV1Top.matchId)}
+            className="w-full rounded-xl vr-panel border border-cyan-500/25 px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:border-cyan-400/45 transition-colors cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  Haftanın En İyi Takımı · v1 Deneysel
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">
+                  {weekTeamV1Top.scoreLabel} vs {weekTeamV1Top.opponent}
+                </span>
+              </div>
+              <div className="text-xs font-bold text-zinc-100 mt-0.5 truncate">
+                {weekTeamV1Top.team}
+                <span className="text-[10px] font-mono font-normal text-zinc-400 ml-2">
+                  R:{weekTeamV1Top.resultComponent >= 0 ? "+" : ""}{weekTeamV1Top.resultComponent.toFixed(2)} · T:{weekTeamV1Top.technicalComponent >= 0 ? "+" : ""}{weekTeamV1Top.technicalComponent.toFixed(2)} · C:{weekTeamV1Top.contextComponent >= 0 ? "+" : ""}{weekTeamV1Top.contextComponent.toFixed(2)}
+                </span>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-lg border font-mono text-sm font-bold shrink-0 ${getFmRatingBadgeClasses(
+                weekTeamV1Top.displayRating
+              )}`}
+            >
+              {weekTeamV1Top.exactRating.toFixed(2)}
+            </span>
+          </button>
+        )}
 
         {/* Top Row: Weekly MVP Card + Compact KPIs */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
@@ -1977,6 +2034,36 @@ export function VBLineupV2Panel() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start min-w-0">
+          {(() => {
+            const hTr = teamRatingIndex.get(`${activeMatch.matchId}::${activeMatch.home.name}`);
+            const aTr = teamRatingIndex.get(`${activeMatch.matchId}::${activeMatch.away.name}`);
+            if (!hTr || !aTr) return null;
+            return (
+              <div className="lg:col-span-2 rounded-xl vr-panel border border-cyan-500/20 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                    Takım Puanı v1 (Deneysel)
+                  </span>
+                  <span className="font-mono text-zinc-400">
+                    {TEAM_RATING_ENGINE_VERSION} · simetrik 2.5–9.5
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 flex-wrap font-mono">
+                  <span className="text-zinc-200">
+                    {hTr.team}:{" "}
+                    <strong className="text-emerald-300">{hTr.exactRating.toFixed(2)}</strong>{" "}
+                    <span className="text-zinc-500 text-[10px]">
+                      (R:{hTr.resultComponent >= 0 ? "+" : ""}{hTr.resultComponent.toFixed(2)} T:{hTr.technicalComponent >= 0 ? "+" : ""}{hTr.technicalComponent.toFixed(2)} C:{hTr.contextComponent >= 0 ? "+" : ""}{hTr.contextComponent.toFixed(2)} · bekl. %{Math.round(hTr.expectedWinProb * 100)})
+                    </span>
+                  </span>
+                  <span className="text-zinc-200">
+                    {aTr.team}:{" "}
+                    <strong className="text-amber-300">{aTr.exactRating.toFixed(2)}</strong>
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
           {renderCompactTeamTable(
             activeMatch.home.name,
             activeMatch.homeSets,
@@ -2520,6 +2607,7 @@ export function VBLineupV2Panel() {
               teams={teamAnalytics.teams}
               leagueAvg={teamAnalytics.leagueAvg}
               allMatches={leagueMatches}
+              teamRatings={allTeamRatings}
               onOpenMatch={openMatch}
               onOpenPlayer={openProfile}
             />
@@ -2534,7 +2622,10 @@ export function VBLineupV2Panel() {
               onOpenMatch={openMatch}
             />
           ) : activeTab === "tactical" ? (
-            <TacticalAnalyticsView report={tacticalReport} />
+            <TacticalAnalyticsView
+              report={tacticalReport}
+              teamRatings={allTeamRatings}
+            />
           ) : activeTab === "oppadj" ? (
             <OpponentAdjustedView report={oppAdjReport} />
           ) : activeTab === "liberopilot" ? (
@@ -2563,6 +2654,7 @@ export function VBLineupV2Panel() {
               preCtx={preMatchCtx}
               setterEnrichment={setterEnrichment}
               setterBaseline={setterBaseline}
+              teamRatings={allTeamRatings}
               onOpenMatch={openMatch}
               onOpenPlayer={openProfile}
             />
