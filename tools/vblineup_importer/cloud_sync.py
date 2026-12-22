@@ -106,8 +106,18 @@ def load_dpapi_session(path: Path) -> dict | None:
 
 def _http_json(url: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None) -> dict:
     req = Request(url, data=body, headers=headers or {}, method=method)
-    with urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except HTTPError as e:
+        detail = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")
+            err_obj = json.loads(err_body)
+            detail = err_obj.get("msg") or err_obj.get("error_description") or err_obj.get("error") or err_body[:200]
+        except Exception:
+            detail = str(e)
+        raise RuntimeError(f"HTTP {e.code}: {detail}") from None
 
 
 def login_with_password(email: str, password: str, session_path: Path) -> str:
@@ -201,8 +211,8 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
             if existing.get("sha256") == sha:
                 print(f"SKIP: Cloud already up to date (sha256={sha[:12]}…, {match_count} matches).")
                 return {"uploaded": False, "sha256": sha, "matchCount": match_count}
-        except HTTPError as e:
-            if e.code not in (400, 404):
+        except RuntimeError as e:
+            if not (str(e).startswith("HTTP 400") or str(e).startswith("HTTP 404")):
                 raise
 
     # 1. Upload immutable bundle FIRST (no upsert -> overwrite denied by RLS)
