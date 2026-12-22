@@ -2486,6 +2486,8 @@ export function VBLineupV2Panel() {
               baseline={baseline}
               setterEnrichment={setterEnrichment}
               setterBaseline={setterBaseline}
+              liberoEnrichment={liberoEnrichment}
+              liberoBaseline={liberoBaseline}
               watchlist={watchlist}
               playerOverrides={playerOverrides}
               preferences={{
