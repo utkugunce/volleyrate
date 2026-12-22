@@ -5,6 +5,7 @@ import {
   EXPECTED_OWNER_UID,
   isAuthorizedOwner,
   sha256Hex,
+  shouldSkipCloudSync,
   validateCloudManifest,
   verifyBundleIntegrity,
 } from "../lib/cloud-sync";
@@ -49,4 +50,56 @@ test("authorizes only the configured owner Auth UID", () => {
   assert.equal(isAuthorizedOwner(EXPECTED_OWNER_UID), true);
   assert.equal(isAuthorizedOwner("00000000-0000-0000-0000-000000000000"), false);
   assert.equal(isAuthorizedOwner(""), false);
+});
+
+test("shouldSkipCloudSync forces reload when local data is empty or incomplete", () => {
+  const sha = "a".repeat(64);
+  assert.equal(
+    shouldSkipCloudSync({ lastSha: sha, manifestSha: sha, localMatchCount: 0, force: false }),
+    false
+  );
+  assert.equal(
+    shouldSkipCloudSync({
+      lastSha: sha,
+      manifestSha: sha,
+      localMatchCount: 94,
+      hasSetterEnrichment: false,
+      hasLiberoEnrichment: true,
+      force: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSkipCloudSync({
+      lastSha: sha,
+      manifestSha: sha,
+      localMatchCount: 94,
+      hasSetterEnrichment: true,
+      hasLiberoEnrichment: false,
+      force: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSkipCloudSync({
+      lastSha: sha,
+      manifestSha: sha,
+      localMatchCount: 94,
+      hasSetterEnrichment: true,
+      hasLiberoEnrichment: true,
+      force: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSkipCloudSync({
+      lastSha: sha,
+      manifestSha: sha,
+      localMatchCount: 94,
+      hasSetterEnrichment: true,
+      hasLiberoEnrichment: true,
+      force: true,
+    }),
+    false
+  );
 });

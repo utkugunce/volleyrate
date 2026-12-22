@@ -18,6 +18,9 @@ export const CLOUD_MANIFEST_SCHEMA_VERSION = 1;
 
 export const STORAGE_CLOUD_SESSION_KEY = "vr_cloud_session_v1";
 export const STORAGE_CLOUD_LAST_SHA_KEY = "vr_cloud_last_sha256_v1";
+export const STORAGE_CLOUD_ORIGIN_KEY = "vr_cloud_origin_v1";
+export const STORAGE_CLOUD_REFRESH_LOCK_KEY = "vr_cloud_refresh_lock_v1";
+const REFRESH_LOCK_TTL_MS = 10_000;
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
@@ -176,14 +179,46 @@ export async function signInWithPassword(
 
 let refreshInFlight: Promise<CloudAuthSession> | null = null;
 
+function tryAcquireCrossTabLock(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const now = Date.now();
+    const raw = window.localStorage.getItem(STORAGE_CLOUD_REFRESH_LOCK_KEY);
+    if (raw) {
+      const ts = Number(raw);
+      if (Number.isFinite(ts) && now - ts < REFRESH_LOCK_TTL_MS) {
+        return false;
+      }
+    }
+    window.localStorage.setItem(STORAGE_CLOUD_REFRESH_LOCK_KEY, String(now));
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function releaseCrossTabLock(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(STORAGE_CLOUD_REFRESH_LOCK_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function shouldSkipCloudSync(params: {
   lastSha: string | null;
   manifestSha: string;
   localMatchCount: number;
   force: boolean;
+  hasSetterEnrichment?: boolean;
+  hasLiberoEnrichment?: boolean;
 }): boolean {
   if (params.force) return false;
   if (params.localMatchCount === 0) return false;
+  if (params.hasSetterEnrichment === false || params.hasLiberoEnrichment === false) {
+    return false;
+  }
   return Boolean(params.lastSha && params.lastSha === params.manifestSha);
 }
 
@@ -193,37 +228,55 @@ export async function refreshCloudSession(
   if (Date.now() < session.expiresAt - 60_000) return session;
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
-    const resp = await fetch(
-      `${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`,
-      {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ refresh_token: session.refreshToken }),
+    // Cross-tab lock: wait briefly if another tab is currently refreshing
+    let acquired = tryAcquireCrossTabLock();
+    if (!acquired) {
+      await new Promise((r) => setTimeout(r, 400));
+      const latest = loadStoredCloudSession();
+      if (latest && Date.now() < latest.expiresAt - 60_000) {
+        return latest;
       }
-    );
-    if (!resp.ok) {
-      saveCloudSession(null);
-      throw new Error("Oturum süresi doldu; lütfen yeniden giriş yapın.");
+      acquired = tryAcquireCrossTabLock();
     }
-    const data = (await resp.json()) as {
-      access_token: string;
-      refresh_token: string;
-      expires_in: number;
-      user: { id: string; email: string };
-    };
-    if (!isAuthorizedOwner(data.user.id)) {
-      saveCloudSession(null);
-      throw new Error("Yetkisiz hesap.");
+    try {
+      const latestBeforeCall = loadStoredCloudSession() ?? session;
+      if (Date.now() < latestBeforeCall.expiresAt - 60_000) {
+        return latestBeforeCall;
+      }
+      const resp = await fetch(
+        `${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`,
+        {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ refresh_token: latestBeforeCall.refreshToken }),
+        }
+      );
+      if (!resp.ok) {
+        saveCloudSession(null);
+        throw new Error("Oturum süresi doldu; lütfen yeniden giriş yapın.");
+      }
+      const data = (await resp.json()) as {
+        access_token: string;
+        refresh_token: string;
+        expires_in: number;
+        user: { id: string; email: string };
+      };
+      if (!isAuthorizedOwner(data.user.id)) {
+        saveCloudSession(null);
+        throw new Error("Yetkisiz hesap.");
+      }
+      const next: CloudAuthSession = {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token,
+        expiresAt: Date.now() + data.expires_in * 1000,
+        userId: data.user.id,
+        email: data.user.email,
+      };
+      saveCloudSession(next);
+      return next;
+    } finally {
+      if (acquired) releaseCrossTabLock();
     }
-    const next: CloudAuthSession = {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token,
-      expiresAt: Date.now() + data.expires_in * 1000,
-      userId: data.user.id,
-      email: data.user.email,
-    };
-    saveCloudSession(next);
-    return next;
   })();
   try {
     return await refreshInFlight;
