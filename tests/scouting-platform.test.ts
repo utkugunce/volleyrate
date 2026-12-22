@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  buildLocalBackupPayload,
+  computeIncrementalMerge,
+  parseLocalBackupPayload,
+} from "../lib/data-center";
+import { buildScoutingProfiles } from "../lib/player-scouting";
+import { VBLINEUP_FALLBACK_BASELINE } from "../lib/scoring-vblineup-v2";
+import {
+  buildTeamAnalytics,
+  getTeamStrengthsAndWeaknesses,
+} from "../lib/team-analytics";
+import {
+  normalizeVBLineupMatch,
+  VBLineupMatchRaw,
+} from "../lib/vblineup-adapter";
+import {
+  buildWeeklyReport,
+  buildWeeklyReportCsv,
+} from "../lib/weekly-reports";
+
+function makeSampleRawMatch(
+  id: string,
+  week: number,
+  date: string,
+  homeName: string,
+  awayName: string,
+  homeSets: number,
+  awaySets: number,
+  homeEff: number,
+  complete = true
+): VBLineupMatchRaw {
+  return {
+    schema_version: "vblineup-boxscore-0.1",
+    source: "VBLineup",
+    source_url: `https://example.com/${id}`,
+    match_id: id,
+    competition: "Sultanlar Ligi",
+    season: "2026/27",
+    match_date: date,
+    week,
+    title: `${homeName} - ${awayName}`,
+    home_sets: homeSets,
+    away_sets: awaySets,
+    status: complete ? "completed" : "pending",
+    boxscore_complete: complete,
+    rating_ready: false,
+    unavailable_metrics: [],
+    teams: [
+      {
+        name: homeName,
+        players: [
+          {
+            player_id: "p1",
+            name: "Star OH",
+            jersey_number: 7,
+            position: "OH",
+            source_position: "outside hitter",
+            sets_played: homeSets + awaySets,
+            points: 20,
+            balance_source: 12,
+            block_points: 2,
+            aces: 2,
+            errors_total_source: 4,
+            attack_kills: 16,
+            attack_kill_pct: 50,
+            attack_attempts: 32,
+            attack_eff_pct: homeEff,
+            reception_attempts: 20,
+            reception_positive_pct: 55,
+            reception_perfect_pct: 30,
+            digs: 10,
+            dig_success_pct: 50,
+          },
+          {
+            player_id: "s1",
+            name: "Setter One",
+            jersey_number: 3,
+            position: "S",
+            source_position: "setter",
+            sets_played: homeSets + awaySets,
+            points: 3,
+            balance_source: 1,
+            block_points: 1,
+            aces: 1,
+            errors_total_source: 1,
+            attack_kills: 1,
+            attack_kill_pct: 50,
+            attack_attempts: 2,
+            attack_eff_pct: 50,
+            reception_attempts: 0,
+            reception_positive_pct: null,
+            reception_perfect_pct: null,
+            digs: 6,
+            dig_success_pct: 40,
+          },
+        ],
+      },
+      {
+        name: awayName,
+        players: [
+          {
+            player_id: "p2",
+            name: "Away MB",
+            jersey_number: 11,
+            position: "MB",
+            source_position: "middle blocker",
+            sets_played: homeSets + awaySets,
+            points: 10,
+            balance_source: 6,
+            block_points: 4,
+            aces: 1,
+            errors_total_source: 2,
+            attack_kills: 5,
+            attack_kill_pct: 45,
+            attack_attempts: 11,
+            attack_eff_pct: 30,
+            reception_attempts: 0,
+            reception_positive_pct: null,
+            reception_perfect_pct: null,
+            digs: 2,
+            dig_success_pct: 50,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test("Phase 1: buildTeamAnalytics computes normalized metrics, splits, and strengths", () => {
+  const m1 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m1", 1, "2026-10-03", "Team A", "Team B", 3, 1, 38)
+  );
+  const m2 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m2", 2, "2026-10-10", "Team B", "Team A", 0, 3, 15)
+  );
+  const { teams, leagueAvg } = buildTeamAnalytics(
+    [m1, m2],
+    VBLINEUP_FALLBACK_BASELINE
+  );
+  assert.equal(teams.length, 2);
+  const teamA = teams.find((t) => t.name === "Team A")!;
+  assert.equal(teamA.matches, 2);
+  assert.equal(teamA.wins, 2);
+  assert.equal(teamA.losses, 0);
+  assert.equal(teamA.home.matches, 1);
+  assert.equal(teamA.away.matches, 1);
+  assert.ok(teamA.blocksPerSet > 0);
+  assert.ok(leagueAvg.avgPlayerRating > 0);
+  const sw = getTeamStrengthsAndWeaknesses(teamA, leagueAvg);
+  assert.ok(Array.isArray(sw.strengths) && Array.isArray(sw.weaknesses));
+});
+
+test("Phase 2: buildScoutingProfiles computes percentiles, trends, and skill profiles", () => {
+  const m1 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m1", 1, "2026-10-03", "Team A", "Team B", 3, 0, 40)
+  );
+  const profiles = buildScoutingProfiles([m1], VBLINEUP_FALLBACK_BASELINE);
+  assert.equal(profiles.length, 3);
+  const oh = profiles.find((p) => p.name === "Star OH")!;
+  assert.equal(oh.posRank, 1);
+  assert.equal(oh.posPercentile, 100);
+  assert.equal(oh.sampleMeaningful, false);
+  const setter = profiles.find((p) => p.name === "Setter One")!;
+  assert.equal(setter.isLimited, true);
+  assert.equal(setter.isProvisional, true);
+});
+
+test("Phase 3: buildWeeklyReport excludes setters from MVP and exports BOM CSV", () => {
+  const m1 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m1", 5, "2026-11-01", "Team A", "Team B", 3, 0, 42)
+  );
+  const scouting = buildScoutingProfiles([m1], VBLINEUP_FALLBACK_BASELINE);
+  const report = buildWeeklyReport(
+    [m1],
+    5,
+    VBLINEUP_FALLBACK_BASELINE,
+    scouting,
+    2
+  );
+  assert.equal(report.matchesCount, 1);
+  assert.ok(report.mvp !== null);
+  assert.notEqual(report.mvp.position, "S");
+  const csv = buildWeeklyReportCsv(report);
+  assert.ok(csv.startsWith("\uFEFF"));
+  assert.ok(csv.includes("Star OH"));
+  assert.ok(csv.includes(";"));
+});
+
+test("Phase 4: computeIncrementalMerge skips duplicates, incomplete, and preserves existing", () => {
+  const existing = [
+    makeSampleRawMatch("m1", 1, "2026-10-03", "Team A", "Team B", 3, 0, 35),
+  ];
+  const incoming = [
+    makeSampleRawMatch("m1", 1, "2026-10-03", "Team A", "Team B", 3, 0, 99), // duplicate
+    makeSampleRawMatch("m2", 2, "2026-10-10", "Team A", "Team C", 3, 1, 28), // new complete
+    makeSampleRawMatch("m3", 3, "2026-10-17", "Team B", "Team C", 0, 0, 0, false), // incomplete
+    { bad: true }, // invalid
+  ];
+  const res = computeIncrementalMerge(existing, incoming);
+  assert.equal(res.addedCount, 1);
+  assert.equal(res.skippedDuplicates, 1);
+  assert.equal(res.incompleteCount, 1);
+  assert.equal(res.invalidCount, 1);
+  assert.equal(res.merged.length, 2);
+  // Existing record preserved untouched (eff 35, not 99)
+  assert.equal(res.merged[0].teams[0].players[0].attack_eff_pct, 35);
+
+  // Backup round-trip
+  const backup = buildLocalBackupPayload({
+    matches: res.merged,
+    baseline: null,
+    watchlist: {
+      "Team A::p1": {
+        playerKey: "Team A::p1",
+        note: "Key OH target",
+        updatedAt: "2026-12-22T00:00:00Z",
+      },
+    },
+    meta: null,
+  });
+  const parsed = parseLocalBackupPayload(JSON.stringify(backup));
+  assert.equal(parsed.matches.length, 2);
+  assert.equal(parsed.watchlist["Team A::p1"].note, "Key OH target");
+});

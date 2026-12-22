@@ -12,6 +12,21 @@ const META_MIGRATED_KEY = "migrated_from_localstorage_v1";
 const META_OVERRIDES_KEY = "player_overrides_v1";
 const META_VBLINEUP_MATCHES_KEY = "vblineup_matches_v1";
 const META_VBLINEUP_BASELINE_KEY = "vblineup_baseline_v2";
+const META_WATCHLIST_KEY = "vblineup_watchlist_v1";
+const META_DATA_CENTER_KEY = "vblineup_datacenter_meta_v1";
+
+export interface WatchlistItem {
+  playerKey: string;
+  note: string;
+  updatedAt: string;
+}
+
+export interface DataCenterMeta {
+  lastUpdatedAt: string | null;
+  lastImportSource: string | null;
+  lastAddedCount: number;
+  lastSkippedDuplicates: number;
+}
 
 export const LEGACY_HISTORY_KEY = "volleyrate_match_history_v1";
 export const LEGACY_OVERRIDES_KEY = "volleyrate_player_overrides_v1";
@@ -301,6 +316,59 @@ export async function dbSaveVBLineupBaseline(
   try {
     const db = await openDB();
     await setMeta(db, META_VBLINEUP_BASELINE_KEY, baseline);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadWatchlist(): Promise<Record<string, WatchlistItem>> {
+  if (!isIndexedDBAvailable()) return {};
+  try {
+    const db = await openDB();
+    const saved = await getMeta<Record<string, WatchlistItem>>(
+      db,
+      META_WATCHLIST_KEY
+    );
+    db.close();
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function dbSaveWatchlist(
+  items: Record<string, WatchlistItem>
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_WATCHLIST_KEY, items);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadDataCenterMeta(): Promise<DataCenterMeta | null> {
+  if (!isIndexedDBAvailable()) return null;
+  try {
+    const db = await openDB();
+    const saved = await getMeta<DataCenterMeta>(db, META_DATA_CENTER_KEY);
+    db.close();
+    return saved && typeof saved === "object" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function dbSaveDataCenterMeta(
+  meta: DataCenterMeta | null
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_DATA_CENTER_KEY, meta);
     db.close();
   } catch {
     // Ignore IDB errors
