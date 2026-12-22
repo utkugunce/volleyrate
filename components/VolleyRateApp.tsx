@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Activity,
   ArrowUpDown,
@@ -39,8 +39,21 @@ import { BookmarkletModal } from "./BookmarkletModal";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { SeasonView } from "./SeasonView";
 import { TeamCard } from "./TeamCard";
+import { VBLineupV2Panel } from "./VBLineupV2Panel";
 
 const ACTIVE_CONFIG: ScoringConfig = DEFAULT_CONFIG;
+const emptySubscribe = () => () => {};
+
+function getDevEngineFlag(): "v1" | "v2" {
+  if (typeof window === "undefined") return "v2";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("engine") === "v1") return "v1";
+  } catch {
+    // ignore
+  }
+  return "v2";
+}
 
 function rosterSig(players: Array<{ no: number; name: string }>): string {
   return players
@@ -74,6 +87,11 @@ export function VolleyRateApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SavedMatchEntry[]>([]);
   const [playerOverrides, setPlayerOverrides] = useState<Record<string, Position>>({});
+  const engineMode = useSyncExternalStore(
+    emptySubscribe,
+    getDevEngineFlag,
+    () => "v2"
+  );
   const [viewMode, setViewMode] = useState<"match" | "season">("match");
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -522,28 +540,32 @@ export function VolleyRateApp() {
 
           {/* Controls */}
           <div className="flex items-center gap-2 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Geçmiş</span>
-              {history.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
-                  {history.length}
-                </span>
-              )}
-            </button>
+            {engineMode === "v1" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Geçmiş</span>
+                  {history.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
+                      {history.length}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setBookmarkletOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
-            >
-              <Bookmark className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Tek Tık Yer İmi</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setBookmarkletOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Tek Tık Yer İmi</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -563,7 +585,11 @@ export function VolleyRateApp() {
           </div>
         )}
 
-        {/* Mode Switcher */}
+        {engineMode === "v2" ? (
+          <VBLineupV2Panel />
+        ) : (
+          <>
+            {/* Mode Switcher */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/90 border border-zinc-800">
             <button
@@ -850,6 +876,8 @@ export function VolleyRateApp() {
               Tek Tık Yer İmi Kur
             </button>
           </div>
+        )}
+          </>
         )}
       </main>
 

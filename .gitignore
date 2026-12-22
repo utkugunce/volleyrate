@@ -39,3 +39,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local imported match data & uncalibrated baselines (never commit)
+/volleyrate-data/
+/.volleyrate-cache/
+/data/
+.test-dist/
+.cal-dist/
+__pycache__/
+*.pyc
