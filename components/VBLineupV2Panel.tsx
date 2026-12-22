@@ -1707,7 +1707,7 @@ export function VBLineupV2Panel() {
                 </>
               ) : (
                 <p className="text-xs vr-text-muted">
-                  Tam kapsamlı MVP adayı bulunamadı.
+                  Yeterli kapsamlı MVP adayı bulunamadı.
                 </p>
               )}
             </div>
@@ -1734,10 +1734,10 @@ export function VBLineupV2Panel() {
 
           <section className="grid grid-cols-2 gap-2.5">
             {[
-              { label: "Toplam Maç", val: leagueMatches.length },
-              { label: "Haftalık Oyuncu", val: dashboardSummary.activePlayers },
-              { label: "Tam Kapsam", val: `%${dashboardSummary.fullCovPct}` },
-              { label: "Ort. Puan", val: dashboardSummary.avgRating.toFixed(2) },
+              { label: "Toplam Maç", val: leagueMatches.length, sub: null },
+              { label: "Haftalık Oyuncu", val: dashboardSummary.activePlayers, sub: null },
+              { label: "Yeterli Kapsam", val: `%${dashboardSummary.fullCovPct}`, sub: "≥%80 veri kapsamı" },
+              { label: "Ort. Puan", val: dashboardSummary.avgRating.toFixed(2), sub: null },
             ].map((k) => (
               <div
                 key={k.label}
@@ -1749,6 +1749,9 @@ export function VBLineupV2Panel() {
                 <span className="text-xl font-bold font-mono mt-1 tabular-nums">
                   {k.val}
                 </span>
+                {k.sub && (
+                  <span className="text-[9px] text-zinc-500 mt-0.5">{k.sub}</span>
+                )}
               </div>
             ))}
           </section>
@@ -2115,7 +2118,7 @@ export function VBLineupV2Panel() {
         {seasonMvp && (
           <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-300 bg-emerald-500/12 border border-emerald-500/30 px-3 py-1.5 rounded-full self-start sm:self-auto">
             <Trophy className="w-3.5 h-3.5" />
-            Sezon MVP (Tam Kapsam): {seasonMvp.name} (
+            Sezon MVP (Yeterli Kapsam): {seasonMvp.name} (
             {seasonMvp.avgRating.toFixed(2)})
           </span>
         )}

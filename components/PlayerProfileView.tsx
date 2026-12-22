@@ -202,18 +202,19 @@ export function PlayerProfileView({
             >
               {player.position}
             </span>
-            {player.isLimited && (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                Geçici
-                {typeof player.limitedMatchesCount === "number" &&
-                player.limitedMatchesCount > 0
-                  ? ` (${player.limitedMatchesCount}/${player.matches})`
-                  : ""}
-              </span>
-            )}
+            {player.isLimited && (() => {
+              const lim = player.limitedMatchesCount ?? 0;
+              const allLimited = lim === 0 || lim >= player.matches;
+              return (
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                  {allLimited ? "Geçici" : `${lim} eksik maç`}
+                </span>
+              );
+            })()}
           </div>
           <div className="text-xs text-zinc-400">
-            {player.team} · {player.matches} maç ({player.setsTotal} set) ·
+            {player.team} · {player.matches} maç ({player.setsTotal} set) ·{" "}
+            {player.matches - (player.limitedMatchesCount ?? 0)}/{player.matches} yeterli ·
             Kapsam %{Math.round(player.avgCoverage * 100)}
           </div>
           <div className="flex items-center gap-2 flex-wrap pt-0.5">

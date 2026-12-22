@@ -258,11 +258,15 @@ export function PlayersExplorer({
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                 P{activeProfile.posPercentile}
               </span>
-              {activeProfile.isLimited && (
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                  Geçici
-                </span>
-              )}
+              {activeProfile.isLimited && (() => {
+                const lim = activeProfile.limitedMatchesCount ?? 0;
+                const allLimited = lim === 0 || lim >= activeProfile.matches;
+                return (
+                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                    {allLimited ? "Geçici" : `${lim} eksik maç`}
+                  </span>
+                );
+              })()}
               {!activeProfile.sampleMeaningful && (
                 <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
                   Düşük örneklem ({activeProfile.matches}m)
@@ -771,11 +775,15 @@ export function PlayersExplorer({
                       <span className="text-xs font-medium text-zinc-100">
                         {p.name}
                       </span>
-                      {p.isLimited && (
-                        <span className="text-[8px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                          Geçici
-                        </span>
-                      )}
+                      {p.isLimited && (() => {
+                        const lim = p.limitedMatchesCount ?? 0;
+                        const allLimited = lim === 0 || lim >= p.matches;
+                        return (
+                          <span className="text-[8px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                            {allLimited ? "Geçici" : `${lim} eksik maç`}
+                          </span>
+                        );
+                      })()}
                       {!p.sampleMeaningful && (
                         <span className="text-[8px] font-mono px-1 rounded bg-zinc-800 text-zinc-400">
                           {p.matches}m

@@ -175,7 +175,7 @@ export function WeeklyReportView({
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
               <Trophy className="w-3.5 h-3.5" />
-              {reportWeek}. Haftanın MVP&apos;si (Tam Kapsam)
+              {reportWeek}. Haftanın MVP&apos;si (Yeterli Kapsam)
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
