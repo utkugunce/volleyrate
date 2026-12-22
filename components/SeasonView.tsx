@@ -27,7 +27,6 @@ import { DreamTeamCard } from "./DreamTeamCard";
 interface SeasonViewProps {
   entries: SavedMatchEntry[];
   config: ScoringConfig;
-  onLoadDemo: () => void;
   onOpenHistory: () => void;
   onClearHistory: () => void;
 }
@@ -66,7 +65,6 @@ function formatShortDate(iso: string): string {
 export function SeasonView({
   entries,
   config,
-  onLoadDemo,
   onOpenHistory,
   onClearHistory,
 }: SeasonViewProps) {
@@ -220,18 +218,11 @@ export function SeasonView({
             Sezon Tablosu Henüz Boş
           </h2>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            <strong>Tek Tık Yer İmi</strong> veya <strong>Tablo Yapıştır</strong>{" "}
-            ile maç ekledikçe oyuncuların toplam sayıları, verimlilik yüzdeleri,
-            form grafiği ve ortalama puanları burada otomatik birikecek.
+            <strong>Tek Tık Yer İmi</strong> ile maç ekledikçe oyuncuların toplam
+            sayıları, verimlilik yüzdeleri, form grafiği ve ortalama puanları
+            burada otomatik birikecek.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onLoadDemo}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition-colors cursor-pointer"
-        >
-          Örnek Maç ile Başla
-        </button>
       </div>
     );
   }

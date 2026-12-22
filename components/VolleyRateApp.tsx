@@ -9,11 +9,8 @@ import {
   Eye,
   EyeOff,
   History,
-  SlidersHorizontal,
-  Sparkles,
   Trophy,
 } from "lucide-react";
-import { DEMO_MATCH } from "@/lib/demo-data";
 import {
   buildHistoryEntry,
   getMatchHistoryId,
@@ -24,30 +21,18 @@ import {
 } from "@/lib/history";
 import { parseBoxScore } from "@/lib/parser";
 import { getNextPosition } from "@/lib/positions";
-import {
-  DEFAULT_CONFIG,
-  rateTeam,
-  WEIGHT_PROFILES,
-} from "@/lib/scoring";
-import {
-  MatchData,
-  Position,
-  ScoringConfig,
-  WeightProfileId,
-} from "@/lib/types";
+import { DEFAULT_CONFIG, rateTeam } from "@/lib/scoring";
+import { MatchData, Position, ScoringConfig } from "@/lib/types";
 import { BookmarkletModal } from "./BookmarkletModal";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { SeasonView } from "./SeasonView";
-import { SettingsDrawer } from "./SettingsDrawer";
 import { TeamCard } from "./TeamCard";
 
-const STORAGE_KEY = "volleyrate_scoring_config_v1";
+const ACTIVE_CONFIG: ScoringConfig = DEFAULT_CONFIG;
 
 export function VolleyRateApp() {
   const [match, setMatch] = useState<MatchData | null>(null);
   const [sourceLabel, setSourceLabel] = useState<string>("");
-  const [config, setConfig] = useState<ScoringConfig>(DEFAULT_CONFIG);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [bookmarkletOpen, setBookmarkletOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SavedMatchEntry[]>([]);
@@ -67,22 +52,8 @@ export function VolleyRateApp() {
       .map((p) => `${p.no}:${p.name.toLocaleLowerCase("tr-TR")}`)
       .join("|");
 
-  // Load persisted config, match history, and listen to #import= BOTH on mount and on hashchange
+  // Load match history and listen to #import= BOTH on mount and on hashchange
   useEffect(() => {
-    let loadedConfig = DEFAULT_CONFIG;
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as ScoringConfig;
-        if (parsed?.weights && typeof parsed.slope === "number") {
-          loadedConfig = parsed;
-          setConfig(parsed);
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-
     setHistory(loadHistory());
 
     const processImportHash = () => {
@@ -216,20 +187,6 @@ export function VolleyRateApp() {
           }
         }
 
-        // Read freshest config from localStorage if available
-        let activeConfig = loadedConfig;
-        try {
-          const savedCfg = window.localStorage.getItem(STORAGE_KEY);
-          if (savedCfg) {
-            const pCfg = JSON.parse(savedCfg) as ScoringConfig;
-            if (pCfg?.weights && typeof pCfg.slope === "number") {
-              activeConfig = pCfg;
-            }
-          }
-        } catch {
-          // ignore
-        }
-
         setMatch(importedMatch);
         setSourceLabel("Tek Tık Yer İmi (Bookmarklet)");
         setHomeOverrides(prevEntry?.homeOverrides ?? {});
@@ -239,12 +196,12 @@ export function VolleyRateApp() {
 
         const rHome = rateTeam(
           importedMatch.home.players,
-          activeConfig,
+          ACTIVE_CONFIG,
           prevEntry?.homeOverrides ?? {}
         );
         const rAway = rateTeam(
           importedMatch.away.players,
-          activeConfig,
+          ACTIVE_CONFIG,
           prevEntry?.awayOverrides ?? {}
         );
         const entry = buildHistoryEntry(
@@ -272,42 +229,14 @@ export function VolleyRateApp() {
     return () => window.removeEventListener("hashchange", processImportHash);
   }, []);
 
-  // Persist config changes
-  const updateConfig = (next: ScoringConfig) => {
-    setConfig(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const handleProfileChange = (profileId: WeightProfileId) => {
-    if (profileId === "custom") {
-      setSettingsOpen(true);
-      return;
-    }
-    const preset = WEIGHT_PROFILES[profileId];
-    updateConfig({
-      profile: profileId,
-      slope: preset.slope,
-      weights: preset.weights,
-    });
-  };
-
-  const handleResetConfig = () => {
-    updateConfig(DEFAULT_CONFIG);
-  };
-
   const saveCurrentToHistory = (
     targetMatch: MatchData,
     label: string,
     hOverrides: Record<string, Position>,
-    aOverrides: Record<string, Position>,
-    activeConfig: ScoringConfig = config
+    aOverrides: Record<string, Position>
   ) => {
-    const rHome = rateTeam(targetMatch.home.players, activeConfig, hOverrides);
-    const rAway = rateTeam(targetMatch.away.players, activeConfig, aOverrides);
+    const rHome = rateTeam(targetMatch.home.players, ACTIVE_CONFIG, hOverrides);
+    const rAway = rateTeam(targetMatch.away.players, ACTIVE_CONFIG, aOverrides);
     const entry = buildHistoryEntry(
       targetMatch,
       label,
@@ -321,15 +250,6 @@ export function VolleyRateApp() {
       persistHistory(next);
       return next;
     });
-  };
-
-  const handleMatchLoaded = (nextMatch: MatchData, label: string) => {
-    setMatch(nextMatch);
-    setSourceLabel(label);
-    setHomeOverrides({});
-    setAwayOverrides({});
-    setViewMode("match");
-    saveCurrentToHistory(nextMatch, label, {}, {}, config);
   };
 
   const handleSelectHistory = (entry: SavedMatchEntry) => {
@@ -361,18 +281,14 @@ export function VolleyRateApp() {
     });
   };
 
-  const handleLoadDemo = () => {
-    handleMatchLoaded(DEMO_MATCH, "Demo Veri (5 Setlik Sultanlar Ligi)");
-  };
-
   const ratedHome = useMemo(
-    () => (match ? rateTeam(match.home.players, config, homeOverrides) : []),
-    [match, config, homeOverrides]
+    () => (match ? rateTeam(match.home.players, ACTIVE_CONFIG, homeOverrides) : []),
+    [match, homeOverrides]
   );
 
   const ratedAway = useMemo(
-    () => (match ? rateTeam(match.away.players, config, awayOverrides) : []),
-    [match, config, awayOverrides]
+    () => (match ? rateTeam(match.away.players, ACTIVE_CONFIG, awayOverrides) : []),
+    [match, awayOverrides]
   );
 
   const handleCycleHomePos = (playerId: string) => {
@@ -436,36 +352,6 @@ export function VolleyRateApp() {
 
           {/* Controls */}
           <div className="flex items-center gap-2 overflow-x-auto">
-            {/* Weight Profile Selector */}
-            <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-1.5">
-              <span className="text-[11px] text-zinc-400 hidden md:inline">
-                Profil:
-              </span>
-              <select
-                value={config.profile}
-                onChange={(e) =>
-                  handleProfileChange(e.target.value as WeightProfileId)
-                }
-                className="bg-transparent text-xs font-medium text-zinc-100 focus:outline-none cursor-pointer pr-1"
-                aria-label="Ağırlık Profili"
-              >
-                <option value="balanced" className="bg-zinc-900 text-zinc-100">
-                  Dengeli (Varsayılan)
-                </option>
-                <option value="moneyball" className="bg-zinc-900 text-zinc-100">
-                  Verimlilik Odaklı (Moneyball)
-                </option>
-                <option value="scoring" className="bg-zinc-900 text-zinc-100">
-                  Skor & BP Odaklı
-                </option>
-                {config.profile === "custom" && (
-                  <option value="custom" className="bg-zinc-900 text-emerald-300">
-                    Özel Ayarlar
-                  </option>
-                )}
-              </select>
-            </div>
-
             {/* History Button */}
             <button
               type="button"
@@ -473,7 +359,7 @@ export function VolleyRateApp() {
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
             >
               <History className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden md:inline">Geçmiş</span>
+              <span className="hidden sm:inline">Geçmiş</span>
               {history.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
                   {history.length}
@@ -485,30 +371,10 @@ export function VolleyRateApp() {
             <button
               type="button"
               onClick={() => setBookmarkletOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
             >
               <Bookmark className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Tek Tık Yer İmi</span>
-            </button>
-
-            {/* Settings Button */}
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Katsayı Ayarları</span>
-            </button>
-
-            {/* Demo Data Button */}
-            <button
-              type="button"
-              onClick={handleLoadDemo}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Demo Veri</span>
+              <span className="hidden sm:inline">Tek Tık Yer İmi</span>
             </button>
           </div>
         </div>
@@ -578,8 +444,7 @@ export function VolleyRateApp() {
         {viewMode === "season" ? (
           <SeasonView
             entries={history}
-            config={config}
-            onLoadDemo={handleLoadDemo}
+            config={ACTIVE_CONFIG}
             onOpenHistory={() => setHistoryOpen(true)}
             onClearHistory={handleClearHistory}
           />
@@ -788,21 +653,21 @@ export function VolleyRateApp() {
             </div>
             <div className="space-y-1.5 max-w-md mx-auto">
               <h2 className="text-base font-semibold text-zinc-100">
-                Analize Başlamak İçin Veri Yükleyin
+                Analize Başlamak İçin Maç Aktarın
               </h2>
               <p className="text-xs text-zinc-400 leading-relaxed">
                 Üstteki <strong>Tek Tık Yer İmi</strong> düğmesini yer imleri
                 çubuğuna sürükleyip maç sayfasında tıklayarak iki takımı anında
-                aktarabilir veya 5 setlik demo derbi verisini yükleyebilirsiniz.
+                puanlayabilirsiniz.
               </p>
             </div>
             <button
               type="button"
-              onClick={handleLoadDemo}
+              onClick={() => setBookmarkletOpen(true)}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition-colors cursor-pointer"
             >
-              <Sparkles className="w-4 h-4" />
-              Demo Veri Yükle
+              <Bookmark className="w-4 h-4" />
+              Tek Tık Yer İmi Kur
             </button>
           </div>
         )}
@@ -824,15 +689,6 @@ export function VolleyRateApp() {
       <BookmarkletModal
         open={bookmarkletOpen}
         onClose={() => setBookmarkletOpen(false)}
-      />
-
-      {/* Settings Drawer */}
-      <SettingsDrawer
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        config={config}
-        onChange={updateConfig}
-        onReset={handleResetConfig}
       />
     </div>
   );
