@@ -62,7 +62,13 @@ export function VolleyRateApp() {
   const [homeOverrides, setHomeOverrides] = useState<Record<string, Position>>({});
   const [awayOverrides, setAwayOverrides] = useState<Record<string, Position>>({});
 
-  // Load persisted config and match history from localStorage, and handle #import= bookmarklet hash
+  const rosterSig = (players: Array<{ no: number; name: string }>) =>
+    players
+      .slice(0, 4)
+      .map((p) => `${p.no}:${p.name.toLocaleLowerCase("tr-TR")}`)
+      .join("|");
+
+  // Load persisted config, match history, and listen to #import= BOTH on mount and on hashchange
   useEffect(() => {
     let loadedConfig = DEFAULT_CONFIG;
     try {
@@ -78,103 +84,193 @@ export function VolleyRateApp() {
       // Ignore storage errors
     }
 
-    const savedHistory = loadHistory();
-    setHistory(savedHistory);
+    setHistory(loadHistory());
 
-    const hash = window.location.hash;
-    if (hash && hash.includes("#import=")) {
+    const processImportHash = () => {
+      const hash = window.location.hash;
+      if (!hash || !hash.includes("#import=")) return;
       const encoded = hash.split("#import=")[1];
-      if (encoded) {
-        try {
-          const decodedStr = decodeURIComponent(escape(atob(encoded)));
-          const payload = JSON.parse(decodedStr) as {
-            homeName?: string;
-            awayName?: string;
-            homeText?: string;
-            awayText?: string;
-            title?: string;
-            sourceUrl?: string;
-          };
+      if (!encoded) return;
 
-          const homeParsed = parseBoxScore(payload.homeText ?? "");
-          const awayParsed = parseBoxScore(payload.awayText ?? "");
+      try {
+        const decodedStr = decodeURIComponent(escape(atob(encoded)));
+        const payload = JSON.parse(decodedStr) as {
+          homeName?: string;
+          awayName?: string;
+          homeText?: string;
+          awayText?: string;
+          activeSlot?: "home" | "away" | "";
+          title?: string;
+          sourceUrl?: string;
+        };
 
-          if (homeParsed.players.length > 0 || awayParsed.players.length > 0) {
-            const candidate: MatchData = {
+        const homeParsed = parseBoxScore(payload.homeText ?? "");
+        const awayParsed = parseBoxScore(payload.awayText ?? "");
+
+        if (homeParsed.players.length === 0 && awayParsed.players.length === 0) {
+          setImportError(
+            "Yer imi üzerinden gelen veride geçerli oyuncu satırı bulunamadı."
+          );
+          return;
+        }
+
+        const latestHistory = loadHistory();
+        const candidate: MatchData = {
+          home: {
+            name: payload.homeName?.trim() || "Ev Sahibi",
+            players: homeParsed.players,
+            format: homeParsed.format,
+          },
+          away: {
+            name: payload.awayName?.trim() || "Deplasman",
+            players: awayParsed.players,
+            format: awayParsed.format,
+          },
+          matchTitle:
+            payload.title?.trim() ||
+            `${payload.homeName || "Ev Sahibi"} vs ${payload.awayName || "Deplasman"}`,
+          sourceUrl: payload.sourceUrl,
+          fetchedAt: new Date().toISOString(),
+        };
+
+        const cid = getMatchHistoryId(candidate);
+        const prevEntry = latestHistory.find((e) => e.id === cid);
+        let importedMatch: MatchData = candidate;
+
+        // Smart merge when only 1 team is included in this payload
+        const hasHome = candidate.home.players.length > 0;
+        const hasAway = candidate.away.players.length > 0;
+
+        if (prevEntry && (hasHome !== hasAway)) {
+          const incomingTeam = hasHome ? candidate.home : candidate.away;
+          const incomingSig = rosterSig(incomingTeam.players);
+          const oldHomeSig = rosterSig(prevEntry.match.home.players);
+          const oldAwaySig = rosterSig(prevEntry.match.away.players);
+
+          if (incomingSig === oldHomeSig) {
+            importedMatch = {
+              ...prevEntry.match,
               home: {
-                name: payload.homeName?.trim() || "Ev Sahibi",
-                players: homeParsed.players,
-                format: homeParsed.format,
+                name: prevEntry.match.home.name || candidate.home.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
               },
-              away: {
-                name: payload.awayName?.trim() || "Deplasman",
-                players: awayParsed.players,
-                format: awayParsed.format,
-              },
-              matchTitle:
-                payload.title?.trim() ||
-                `${payload.homeName || "Ev Sahibi"} vs ${payload.awayName || "Deplasman"}`,
-              sourceUrl: payload.sourceUrl,
               fetchedAt: new Date().toISOString(),
             };
+          } else if (incomingSig === oldAwaySig) {
+            importedMatch = {
+              ...prevEntry.match,
+              away: {
+                name: prevEntry.match.away.name || candidate.away.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
+              },
+              fetchedAt: new Date().toISOString(),
+            };
+          } else if (payload.activeSlot === "away") {
+            importedMatch = {
+              ...prevEntry.match,
+              away: {
+                name: candidate.away.name || prevEntry.match.away.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
+              },
+              fetchedAt: new Date().toISOString(),
+            };
+          } else if (payload.activeSlot === "home") {
+            importedMatch = {
+              ...prevEntry.match,
+              home: {
+                name: candidate.home.name || prevEntry.match.home.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
+              },
+              fetchedAt: new Date().toISOString(),
+            };
+          } else if (
+            prevEntry.match.home.players.length > 0 &&
+            prevEntry.match.away.players.length === 0
+          ) {
+            // 1st click filled Home, 2nd click has a DIFFERENT roster -> put into Away!
+            importedMatch = {
+              ...prevEntry.match,
+              away: {
+                name: candidate.away.name || prevEntry.match.away.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
+              },
+              fetchedAt: new Date().toISOString(),
+            };
+          } else if (
+            prevEntry.match.away.players.length > 0 &&
+            prevEntry.match.home.players.length === 0
+          ) {
+            importedMatch = {
+              ...prevEntry.match,
+              home: {
+                name: candidate.home.name || prevEntry.match.home.name,
+                players: incomingTeam.players,
+                format: incomingTeam.format,
+              },
+              fetchedAt: new Date().toISOString(),
+            };
+          }
+        }
 
-            // Smart merge: if this match already exists in history and only 1 team was sent,
-            // merge the newly sent team into the opposite slot instead of wiping it!
-            const cid = getMatchHistoryId(candidate);
-            const prevEntry = savedHistory.find((e) => e.id === cid);
-            let importedMatch = candidate;
-            if (prevEntry && (candidate.home.players.length === 0 || candidate.away.players.length === 0)) {
-              const newSig = candidate.home.players.slice(0, 3).map((p) => `${p.no}:${p.name}`).join("|");
-              const oldHomeSig = prevEntry.match.home.players.slice(0, 3).map((p) => `${p.no}:${p.name}`).join("|");
-              if (candidate.away.players.length === 0 && newSig !== oldHomeSig && prevEntry.match.home.players.length > 0) {
-                importedMatch = {
-                  ...prevEntry.match,
-                  away: {
-                    name: prevEntry.match.away.name || candidate.away.name,
-                    players: candidate.home.players,
-                    format: candidate.home.format,
-                  },
-                  fetchedAt: new Date().toISOString(),
-                };
-              } else if (candidate.away.players.length === 0 && prevEntry.match.away.players.length > 0) {
-                importedMatch = {
-                  ...candidate,
-                  away: prevEntry.match.away,
-                };
-              }
+        // Read freshest config from localStorage if available
+        let activeConfig = loadedConfig;
+        try {
+          const savedCfg = window.localStorage.getItem(STORAGE_KEY);
+          if (savedCfg) {
+            const pCfg = JSON.parse(savedCfg) as ScoringConfig;
+            if (pCfg?.weights && typeof pCfg.slope === "number") {
+              activeConfig = pCfg;
             }
-
-            setMatch(importedMatch);
-            setSourceLabel("Tek Tık Yer İmi (Bookmarklet)");
-            setImportError(null);
-            // Save imported match & calculated ratings immediately to history
-            const rHome = rateTeam(importedMatch.home.players, loadedConfig, {});
-            const rAway = rateTeam(importedMatch.away.players, loadedConfig, {});
-            const entry = buildHistoryEntry(
-              importedMatch,
-              "Tek Tık Yer İmi (Bookmarklet)",
-              rHome,
-              rAway,
-              {},
-              {}
-            );
-            const nextHistory = upsertHistoryEntry(savedHistory, entry);
-            setHistory(nextHistory);
-            persistHistory(nextHistory);
-          } else {
-            setImportError(
-              "Yer imi üzerinden gelen veride geçerli oyuncu satırı bulunamadı."
-            );
           }
         } catch {
-          setImportError(
-            "Yer imi verisi çözümlenemedi. Lütfen yer imini güncelleyip tekrar deneyin."
-          );
-        } finally {
-          window.history.replaceState(null, "", window.location.pathname);
+          // ignore
         }
+
+        setMatch(importedMatch);
+        setSourceLabel("Tek Tık Yer İmi (Bookmarklet)");
+        setHomeOverrides(prevEntry?.homeOverrides ?? {});
+        setAwayOverrides(prevEntry?.awayOverrides ?? {});
+        setViewMode("match");
+        setImportError(null);
+
+        const rHome = rateTeam(
+          importedMatch.home.players,
+          activeConfig,
+          prevEntry?.homeOverrides ?? {}
+        );
+        const rAway = rateTeam(
+          importedMatch.away.players,
+          activeConfig,
+          prevEntry?.awayOverrides ?? {}
+        );
+        const entry = buildHistoryEntry(
+          importedMatch,
+          "Tek Tık Yer İmi (Bookmarklet)",
+          rHome,
+          rAway,
+          prevEntry?.homeOverrides ?? {},
+          prevEntry?.awayOverrides ?? {}
+        );
+        const nextHistory = upsertHistoryEntry(latestHistory, entry);
+        setHistory(nextHistory);
+        persistHistory(nextHistory);
+      } catch {
+        setImportError(
+          "Yer imi verisi çözümlenemedi. Lütfen yer imini güncelleyip tekrar deneyin."
+        );
+      } finally {
+        window.history.replaceState(null, "", window.location.pathname);
       }
-    }
+    };
+
+    processImportHash();
+    window.addEventListener("hashchange", processImportHash);
+    return () => window.removeEventListener("hashchange", processImportHash);
   }, []);
 
   // Persist config changes
@@ -556,6 +652,32 @@ export function VolleyRateApp() {
               </div>
             </div>
 
+            {/* Missing team helper banner (1-of-2 teams loaded) */}
+            {(match.home.players.length === 0) !==
+              (match.away.players.length === 0) && (
+              <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-cyan-200">
+                <span>
+                  ✅{" "}
+                  <strong>
+                    {match.home.players.length > 0
+                      ? match.home.name
+                      : match.away.name}
+                  </strong>{" "}
+                  yüklendi! Şimdi maç sayfasında{" "}
+                  <strong className="text-white">
+                    {match.home.players.length === 0
+                      ? match.home.name
+                      : match.away.name}
+                  </strong>{" "}
+                  sekmesine geçip <strong>VolleyRate&apos;e Gönder</strong> yer
+                  imine bir kez daha basın — aynı maça otomatik eklenecek.
+                </span>
+                <span className="text-[11px] text-cyan-300/80 shrink-0 font-mono">
+                  (veya sağdaki karta yapıştırın)
+                </span>
+              </div>
+            )}
+
             {/* Side-by-side Team Cards */}
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
               <TeamCard
@@ -565,6 +687,17 @@ export function VolleyRateApp() {
                 sortByRating={sortByRating}
                 showInactive={showInactive}
                 onCyclePosition={handleCycleHomePos}
+                onQuickPaste={(raw) => {
+                  const parsed = parseBoxScore(raw);
+                  if (parsed.players.length === 0) return false;
+                  const updated: MatchData = {
+                    ...match,
+                    home: { ...match.home, players: parsed.players, format: parsed.format },
+                  };
+                  setMatch(updated);
+                  saveCurrentToHistory(updated, sourceLabel, homeOverrides, awayOverrides);
+                  return true;
+                }}
               />
               <TeamCard
                 teamName={match.away.name}
@@ -573,6 +706,17 @@ export function VolleyRateApp() {
                 sortByRating={sortByRating}
                 showInactive={showInactive}
                 onCyclePosition={handleCycleAwayPos}
+                onQuickPaste={(raw) => {
+                  const parsed = parseBoxScore(raw);
+                  if (parsed.players.length === 0) return false;
+                  const updated: MatchData = {
+                    ...match,
+                    away: { ...match.away, players: parsed.players, format: parsed.format },
+                  };
+                  setMatch(updated);
+                  saveCurrentToHistory(updated, sourceLabel, homeOverrides, awayOverrides);
+                  return true;
+                }}
               />
             </div>
 

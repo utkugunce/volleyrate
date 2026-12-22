@@ -14,6 +14,7 @@ interface TeamCardProps {
   sortByRating: boolean;
   showInactive: boolean;
   onCyclePosition: (playerId: string) => void;
+  onQuickPaste?: (rawText: string) => boolean;
 }
 
 function getSummaryText(player: RatedPlayer): { primary: string; secondary: string } {
@@ -51,11 +52,15 @@ export function TeamCard({
   sortByRating,
   showInactive,
   onCyclePosition,
+  onQuickPaste,
 }: TeamCardProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [copiedMode, setCopiedMode] = useState<"plain" | "md" | null>(null);
+  const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
+  const [quickPasteText, setQuickPasteText] = useState("");
+  const [quickPasteErr, setQuickPasteErr] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -199,11 +204,86 @@ export function TeamCard({
           <tbody className="divide-y divide-zinc-800/50">
             {visiblePlayers.length === 0 ? (
               <tr>
-                <td
-                  colSpan={5}
-                  className="py-10 text-center text-xs text-zinc-500"
-                >
-                  Gösterilecek oyuncu bulunamadı.
+                <td colSpan={5} className="py-8 px-4 text-center">
+                  <div className="space-y-3 max-w-sm mx-auto">
+                    <p className="text-xs text-zinc-400">
+                      <strong className="text-zinc-200">{teamName}</strong>{" "}
+                      verisi henüz yüklenmedi.
+                    </p>
+                    {onQuickPaste && !pasteBoxOpen && (
+                      <div className="flex items-center justify-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const clip = await navigator.clipboard.readText();
+                              if (clip && onQuickPaste(clip)) {
+                                setQuickPasteErr(false);
+                                return;
+                              }
+                            } catch {
+                              // Fallback to manual paste box
+                            }
+                            setPasteBoxOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold border border-emerald-500/35 transition-colors cursor-pointer"
+                        >
+                          Panodan Yapıştır
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPasteBoxOpen(true)}
+                          className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs border border-zinc-700 transition-colors cursor-pointer"
+                        >
+                          Tablo Kutusu Aç
+                        </button>
+                      </div>
+                    )}
+                    {onQuickPaste && pasteBoxOpen && (
+                      <div className="space-y-2 text-left">
+                        <textarea
+                          rows={4}
+                          value={quickPasteText}
+                          onChange={(e) => {
+                            setQuickPasteText(e.target.value);
+                            setQuickPasteErr(false);
+                          }}
+                          placeholder={`${teamName} tablosunu buraya yapıştırın (Ctrl+V)...`}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                        />
+                        {quickPasteErr && (
+                          <p className="text-[11px] text-rose-300">
+                            Geçerli oyuncu satırı algılanamadı.
+                          </p>
+                        )}
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPasteBoxOpen(false)}
+                            className="px-2.5 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                          >
+                            İptal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ok = onQuickPaste(quickPasteText);
+                              if (ok) {
+                                setQuickPasteText("");
+                                setPasteBoxOpen(false);
+                                setQuickPasteErr(false);
+                              } else {
+                                setQuickPasteErr(true);
+                              }
+                            }}
+                            className="px-3 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Ekle &amp; Puanla
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </td>
               </tr>
             ) : (
