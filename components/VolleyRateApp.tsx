@@ -37,7 +37,6 @@ import {
 } from "@/lib/types";
 import { BookmarkletModal } from "./BookmarkletModal";
 import { HistoryDrawer } from "./HistoryDrawer";
-import { InputPanel } from "./InputPanel";
 import { SeasonView } from "./SeasonView";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { TeamCard } from "./TeamCard";
@@ -518,13 +517,6 @@ export function VolleyRateApp() {
           </div>
         )}
 
-        {/* Dual Input Panel */}
-        <InputPanel
-          onMatchLoaded={handleMatchLoaded}
-          onLoadDemo={handleLoadDemo}
-          onOpenBookmarklet={() => setBookmarkletOpen(true)}
-        />
-
         {/* Mode Switcher: Single Match vs Cumulative Season */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/90 border border-zinc-800">
@@ -760,9 +752,9 @@ export function VolleyRateApp() {
                 Analize Başlamak İçin Veri Yükleyin
               </h2>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Yukarıdan bir VolleyStation maç linki girin, CEV/TVF/VS box-score
-                tablosunu yapıştırın veya anında test etmek için 5 setlik demo
-                derbi verisini yükleyin.
+                Üstteki <strong>Tek Tık Yer İmi</strong> düğmesini yer imleri
+                çubuğuna sürükleyip maç sayfasında tıklayarak iki takımı anında
+                aktarabilir veya 5 setlik demo derbi verisini yükleyebilirsiniz.
               </p>
             </div>
             <button
