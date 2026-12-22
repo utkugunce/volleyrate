@@ -60,7 +60,12 @@ interface DataCenterViewProps {
   onCommitBaseline: (next: VBLineupBaseline) => Promise<void>;
   onCommitSetterEnrichment?: (next: SetterEnrichmentFile) => Promise<void>;
   onCommitSetterBaseline?: (next: SetterFrozenBaselineBundle) => Promise<void>;
-  onApplyCloudBundle?: (rawBundleText: string) => Promise<void>;
+  getCloudEpoch?: () => number;
+  onApplyCloudBundle?: (
+    rawBundleText: string,
+    sha256: string,
+    expectedEpoch?: number
+  ) => Promise<{ applied: boolean; reason?: string }>;
   onClearCloudCache?: () => Promise<void>;
   onRestoreBackup: (params: {
     matches: VBLineupMatchRaw[];
@@ -104,6 +109,7 @@ export function DataCenterView({
   onCommitBaseline,
   onCommitSetterEnrichment,
   onCommitSetterBaseline,
+  getCloudEpoch,
   onApplyCloudBundle,
   onClearCloudCache,
   onRestoreBackup,
@@ -345,63 +351,13 @@ export function DataCenterView({
 
       {/* Private Cross-Device Cloud Sync (Owner-only) */}
       <CloudSyncCard
+        getCloudEpoch={getCloudEpoch}
         onClearCloudCache={onClearCloudCache}
-        onApplyCloudBundle={async (rawBundleText) => {
+        onApplyCloudBundle={async (rawBundleText, sha256, expectedEpoch) => {
           if (onApplyCloudBundle) {
-            await onApplyCloudBundle(rawBundleText);
-            return;
+            return onApplyCloudBundle(rawBundleText, sha256, expectedEpoch);
           }
-          const plan = classifyAndPlanImportFiles({
-            inputs: [{ fileName: "volleyrate-bundle.json", rawText: rawBundleText }],
-            currentMatches: rawMatches,
-            currentBaselineV2: baseline.calibrated ? baseline : null,
-            currentSetterEnrichment: setterEnrichment ?? null,
-            currentSetterBaseline: setterBaseline ?? null,
-          });
-          if (!plan.hasValidData) {
-            throw new Error("Bulut paketinde geçerli VolleyRate verisi bulunamadı.");
-          }
-          // Reject conflicting frozen baselines automatically (preserve existing frozen baselines)
-          const baselineConflict = Boolean(
-            (plan.baselineV2Change &&
-              !plan.baselineV2Change.isSameAsCurrent &&
-              plan.baselineV2Change.requiresConfirmation) ||
-              (plan.setterBaselineChange &&
-                !plan.setterBaselineChange.isSameAsCurrent &&
-                plan.setterBaselineChange.requiresConfirmation)
-          );
-          if (baselineConflict) {
-            throw new Error(
-              "Dondurulmuş baseline çakışması nedeniyle otomatik içe aktarım reddedildi (mevcut baseline korundu)."
-            );
-          }
-          const meta: DataCenterMeta = {
-            lastUpdatedAt: new Date().toISOString(),
-            lastImportSource: "Özel Bulut Senkronizasyonu",
-            lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
-            lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
-          };
-          if (plan.matchesMerge) {
-            await onCommitMatches(plan.matchesMerge.merged, meta);
-          }
-          if (plan.setterMerge && onCommitSetterEnrichment) {
-            await onCommitSetterEnrichment(plan.setterMerge.merged);
-          }
-          if (
-            plan.baselineV2Change &&
-            !plan.baselineV2Change.isSameAsCurrent &&
-            !plan.baselineV2Change.requiresConfirmation
-          ) {
-            await onCommitBaseline(plan.baselineV2Change.next);
-          }
-          if (
-            plan.setterBaselineChange &&
-            !plan.setterBaselineChange.isSameAsCurrent &&
-            !plan.setterBaselineChange.requiresConfirmation &&
-            onCommitSetterBaseline
-          ) {
-            await onCommitSetterBaseline(plan.setterBaselineChange.next);
-          }
+          return { applied: false, reason: "no_handler" };
         }}
       />
 

@@ -14,12 +14,18 @@ import {
 } from "@/lib/cloud-sync";
 
 interface CloudSyncCardProps {
-  onApplyCloudBundle: (rawBundleText: string, matchCount: number) => Promise<void>;
+  getCloudEpoch?: () => number;
+  onApplyCloudBundle: (
+    rawBundleText: string,
+    sha256: string,
+    expectedEpoch?: number
+  ) => Promise<{ applied: boolean; reason?: string }>;
   onClearCloudCache?: () => Promise<void>;
   localMatchCount?: number;
 }
 
 export function CloudSyncCard({
+  getCloudEpoch,
   onApplyCloudBundle,
   onClearCloudCache,
 }: CloudSyncCardProps) {
@@ -36,11 +42,15 @@ export function CloudSyncCard({
 
   const runSync = useCallback(async (active: CloudAuthSession, force = false) => {
     if (syncingRef.current) return;
+    // Capture epoch BEFORE auth refresh, manifest fetch, and bundle download
+    const startEpoch = getCloudEpoch?.() ?? 0;
     syncingRef.current = true;
     try {
       const fresh = await refreshCloudSession(active);
+      if (getCloudEpoch && getCloudEpoch() !== startEpoch) return;
       setSession(fresh);
       const manifest = await fetchCloudManifest(fresh.accessToken);
+      if (getCloudEpoch && getCloudEpoch() !== startEpoch) return;
       const lastSha =
         typeof window !== "undefined"
           ? window.localStorage.getItem(STORAGE_CLOUD_LAST_SHA_KEY)
@@ -50,11 +60,11 @@ export function CloudSyncCard({
         return;
       }
       const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
-      await onApplyCloudBundle(rawText, manifest.matchCount);
-      try {
-        window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, manifest.sha256);
-      } catch {
-        // ignore
+      if (getCloudEpoch && getCloudEpoch() !== startEpoch) return;
+      const res = await onApplyCloudBundle(rawText, manifest.sha256, startEpoch);
+      if (!res.applied) {
+        setStatus("Eşitleme iptal edildi (oturum kapatıldı).");
+        return;
       }
       setStatus(
         `Bulut otomatik eşitlendi: ${manifest.matchCount} maç (SHA-256 doğrulandı).`
@@ -62,7 +72,7 @@ export function CloudSyncCard({
     } finally {
       syncingRef.current = false;
     }
-  }, [onApplyCloudBundle]);
+  }, [getCloudEpoch, onApplyCloudBundle]);
 
   // Zero-click auto-sync on startup (existing session) and window focus
   useEffect(() => {
@@ -120,14 +130,23 @@ export function CloudSyncCard({
   const handleLogout = async () => {
     setBusy(true);
     setErr(null);
+    setStatus(null);
     try {
       await signOutCloud(session);
       setSession(null);
       if (!keepOfflineCache && onClearCloudCache) {
-        await onClearCloudCache();
-        setStatus("Bulut oturumu kapatıldı ve yerel önbellek temizlendi.");
+        try {
+          await onClearCloudCache();
+          setStatus("Bulut oturumu kapatıldı ve bulut önbelleği temizlendi (yerel veriler korundu).");
+        } catch (clearErr) {
+          setErr(
+            clearErr instanceof Error
+              ? `Oturum kapatıldı ancak bulut önbelleği temizlenemedi: ${clearErr.message}`
+              : "Oturum kapatıldı ancak bulut önbelleği temizlenemedi."
+          );
+        }
       } else {
-        setStatus("Bulut oturumu kapatıldı (yerel önbellek isteğinizle korundu).");
+        setStatus("Bulut oturumu kapatıldı (çevrimdışı önbellek isteğinizle korundu).");
       }
     } finally {
       setBusy(false);
