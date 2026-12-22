@@ -1,19 +1,28 @@
-"""Local-only (127.0.0.1) one-shot sync bridge for VolleyRate.
+"""Same-origin local-first server (127.0.0.1 only) for VolleyRate.
 
-Serves ONLY the local `volleyrate-bundle.json` over loopback with a per-session
-random token so untrusted websites cannot read local files.
-Never binds to 0.0.0.0. Refuses to serve data from inside a Git repository.
+Serves BOTH:
+  - The built static VolleyRate UI (`out/` directory, built with NEXT_PUBLIC_LOCAL_EXPORT=1)
+  - Read-only local data endpoints on the EXACT SAME origin:
+      GET /api/local-bundle/status
+      GET /api/local-bundle
+      GET /health
+
+Security guarantees:
+  - Strictly binds to 127.0.0.1 (never 0.0.0.0)
+  - ZERO cross-origin / wildcard CORS headers
+  - NO GitHub Pages-to-localhost token bridge
+  - Refuses to serve bundle data from inside a Git repository
+  - Rejects path traversal attempts outside the static UI directory
 """
 import argparse
-import hmac
+import hashlib
 import json
-import secrets
+import mimetypes
 import sys
-import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
@@ -21,108 +30,163 @@ if str(THIS_DIR) not in sys.path:
 
 import build_bundle  # noqa: E402
 
-ALLOWED_ORIGINS = {
-    "https://utkugunce.github.io",
+REPO_ROOT = THIS_DIR.parent.parent
+DEFAULT_UI_DIR = REPO_ROOT / "out-local"
+
+EXTRA_MIME_TYPES = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".html": "text/html; charset=utf-8",
 }
 
 
-def is_allowed_origin(origin: str | None) -> bool:
-    if not origin:
-        return True
-    if origin in ALLOWED_ORIGINS:
-        return True
-    parsed = urlsplit(origin)
-    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+def compute_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def make_handler(bundle_path: Path, token: str, auto_shutdown_cb=None):
-    class SyncHandler(BaseHTTPRequestHandler):
+def build_status_payload(data_dir: Path, bundle_path: Path) -> dict:
+    status_path = data_dir / "update_status.json"
+    last_run = None
+    if status_path.exists():
+        try:
+            last_run = json.loads(status_path.read_text(encoding="utf-8"))
+        except Exception:
+            last_run = None
+
+    if not bundle_path.exists():
+        return {
+            "ok": False,
+            "localOnly": True,
+            "error": "bundle_not_found",
+            "lastRun": last_run,
+        }
+
+    data = json.loads(bundle_path.read_text(encoding="utf-8"))
+    summary = data.get("summary") or {}
+    expected = int(summary.get("setterExpectedRows") or 0)
+    matched = int(summary.get("setterMatchedRows") or 0)
+    pending_profile_rows = max(0, expected - matched)
+
+    return {
+        "ok": True,
+        "localOnly": True,
+        "format": data.get("format"),
+        "schemaVersion": data.get("schemaVersion"),
+        "generatedAt": data.get("generatedAt"),
+        "bundleHash": compute_sha256(bundle_path),
+        "bundleSize": bundle_path.stat().st_size,
+        "summary": {
+            "matchCount": summary.get("matchCount", 0),
+            "uniqueMatchIds": summary.get("uniqueMatchIds", 0),
+            "dateRange": summary.get("dateRange", "—"),
+            "setterMatchedRows": matched,
+            "setterExpectedRows": expected,
+            "pendingProfileRows": pending_profile_rows,
+            "baselineVersion": summary.get("baselineVersion"),
+            "setterBaselineVersion": summary.get("setterBaselineVersion"),
+        },
+        "lastRun": {
+            "lastRunAt": last_run.get("lastRunAt") if last_run else None,
+            "ok": last_run.get("ok") if last_run else None,
+            "newMatches": last_run.get("newMatches") if last_run else 0,
+            "partialErrors": last_run.get("partialErrors", []) if last_run else [],
+        }
+        if last_run
+        else None,
+    }
+
+
+def resolve_static_file(ui_root: Path, url_path: str) -> Path | None:
+    root = ui_root.resolve()
+    rel = unquote(url_path).lstrip("/")
+    if not rel:
+        candidate = root / "index.html"
+    else:
+        candidate = (root / rel).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return None
+        if candidate.is_dir():
+            candidate = candidate / "index.html"
+        elif not candidate.exists() and "." not in Path(rel).name:
+            # Next.js trailing-slash export fallback
+            nested = (root / rel / "index.html").resolve()
+            try:
+                nested.relative_to(root)
+                candidate = nested if nested.is_file() else root / "index.html"
+            except ValueError:
+                return None
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def make_handler(data_dir: Path, ui_dir: Path):
+    bundle_path = data_dir / "volleyrate-bundle.json"
+
+    class LocalFirstHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
-            # Keep logs concise without printing tokens
             return
 
-        def _send_cors(self):
-            origin = self.headers.get("Origin")
-            if origin and is_allowed_origin(origin):
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "X-VolleyRate-Token")
-            self.send_header("Access-Control-Allow-Private-Network", "true")
-            self.send_header("Cache-Control", "no-store")
+        def _send_bytes(self, code: int, body: bytes, content_type: str, cache: str = "no-store"):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
 
         def _send_json(self, code: int, obj: dict):
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self._send_cors()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def _check_access(self) -> bool:
-            origin = self.headers.get("Origin")
-            if origin and not is_allowed_origin(origin):
-                self._send_json(403, {"ok": False, "error": "origin_not_allowed"})
-                return False
-            provided = self.headers.get("X-VolleyRate-Token", "")
-            if not provided or not hmac.compare_digest(provided, token):
-                self._send_json(401, {"ok": False, "error": "invalid_token"})
-                return False
-            return True
-
-        def do_OPTIONS(self):
-            origin = self.headers.get("Origin")
-            if origin and not is_allowed_origin(origin):
-                self.send_response(403)
-                self.end_headers()
-                return
-            self.send_response(204)
-            self._send_cors()
-            self.end_headers()
+            self._send_bytes(code, raw, "application/json; charset=utf-8", cache="no-store")
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == "/health":
-                self._send_json(200, {"ok": True, "localOnly": True})
-                return
-            if not self._check_access():
-                return
-            if not bundle_path.exists():
-                self._send_json(404, {"ok": False, "error": "bundle_not_found"})
-                return
-            if path == "/status":
-                data = json.loads(bundle_path.read_text(encoding="utf-8"))
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "format": data.get("format"),
-                        "schemaVersion": data.get("schemaVersion"),
-                        "generatedAt": data.get("generatedAt"),
-                        "summary": data.get("summary"),
-                        "bundleSize": bundle_path.stat().st_size,
-                    },
-                )
-                return
-            if path == "/bundle":
-                raw = bundle_path.read_bytes()
-                self.send_response(200)
-                self._send_cors()
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-                print(
-                    f"SYNC OK: Sent {bundle_path.name} ({len(raw)} bytes) to local browser.",
-                    flush=True,
-                )
-                if auto_shutdown_cb:
-                    threading.Thread(target=auto_shutdown_cb, daemon=True).start()
-                return
-            self._send_json(404, {"ok": False, "error": "not_found"})
 
-    return SyncHandler
+            if path == "/health":
+                self._send_json(200, {"ok": True, "localOnly": True, "sameOrigin": True})
+                return
+
+            if path == "/api/local-bundle/status":
+                try:
+                    self._send_json(200, build_status_payload(data_dir, bundle_path))
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/local-bundle":
+                if not bundle_path.exists():
+                    self._send_json(404, {"ok": False, "error": "bundle_not_found"})
+                    return
+                raw = bundle_path.read_bytes()
+                self._send_bytes(200, raw, "application/json; charset=utf-8", cache="no-store")
+                return
+
+            # Static VolleyRate UI (same origin)
+            static_file = resolve_static_file(ui_dir, path)
+            if static_file is None:
+                self._send_json(404, {"ok": False, "error": "not_found"})
+                return
+
+            ext = static_file.suffix.lower()
+            ctype = EXTRA_MIME_TYPES.get(ext) or mimetypes.guess_type(str(static_file))[0] or "application/octet-stream"
+            cache = "public, max-age=31536000, immutable" if "/_next/static/" in path else "no-cache"
+            self._send_bytes(200, static_file.read_bytes(), ctype, cache=cache)
+
+    return LocalFirstHandler
 
 
 def main() -> None:
@@ -132,61 +196,45 @@ def main() -> None:
         type=Path,
         default=Path.home() / "VolleyRateData" / "vblineup",
     )
-    p.add_argument("--port", type=int, default=18765)
     p.add_argument(
-        "--app-url",
-        default="https://utkugunce.github.io/volleyrate/",
-        help="Target VolleyRate UI URL to open with #sync= fragment",
+        "--ui-dir",
+        type=Path,
+        default=DEFAULT_UI_DIR,
+        help="Path to the built static VolleyRate UI (built with NEXT_PUBLIC_LOCAL_EXPORT=1)",
     )
+    p.add_argument("--port", type=int, default=18765)
     p.add_argument("--open-browser", action="store_true")
-    p.add_argument("--keep-alive", action="store_true")
-    p.add_argument("--token", default=None)
     args = p.parse_args()
 
-    root = args.data_dir.expanduser().resolve()
-    if build_bundle.is_inside_git_repo(root):
+    data_root = args.data_dir.expanduser().resolve()
+    ui_root = args.ui_dir.expanduser().resolve()
+    if build_bundle.is_inside_git_repo(data_root):
         print("ERROR: Refusing to serve data from inside a Git repository.", file=sys.stderr)
         sys.exit(1)
+    if not ui_root.is_dir() or not (ui_root / "index.html").is_file():
+        print(
+            f"ERROR: Built local UI not found at {ui_root}. Run build_local_ui.py first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
-    bundle_path = root / "volleyrate-bundle.json"
-    if not bundle_path.exists():
-        bundle_path, _ = build_bundle.write_bundle_from_dir(root)
+    bundle_path = data_root / "volleyrate-bundle.json"
+    if not bundle_path.exists() and (data_root / "matches.json").exists():
+        build_bundle.write_bundle_from_dir(data_root)
 
-    token = args.token or secrets.token_urlsafe(18)
-    server_holder: list[ThreadingHTTPServer] = []
-
-    def stop_later():
-        import time
-        time.sleep(1.5)
-        if server_holder:
-            server_holder[0].shutdown()
-
-    handler = make_handler(
-        bundle_path=bundle_path,
-        token=token,
-        auto_shutdown_cb=None if args.keep_alive else stop_later,
-    )
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
-    server_holder.append(server)
-    actual_port = server.server_address[1]
-    sync_endpoint = f"http://127.0.0.1:{actual_port}"
-    launch_url = f"{args.app_url}#sync={quote(sync_endpoint, safe='')}&token={quote(token, safe='')}"
-
-    print(f"VolleyRate Local Sync listening on {sync_endpoint} (loopback only)")
-    print(f"Bundle: {bundle_path}")
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(data_root, ui_root))
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"VolleyRate Local UI & Read-Only Bundle Server running at {url}")
+    print(f"UI Dir  : {ui_root}")
+    print(f"Data Dir: {data_root} (read-only same-origin)")
     if args.open_browser:
-        print("Opening browser for one-click sync...")
-        webbrowser.open(launch_url)
-    else:
-        print(f"Sync URL ready (keep private): {launch_url}")
-
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
-        print("Local sync server stopped.")
 
 
 if __name__ == "__main__":

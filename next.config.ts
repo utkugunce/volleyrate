@@ -1,12 +1,13 @@
 import type { NextConfig } from "next";
 
 const isStaticExport = process.env.NEXT_PUBLIC_STATIC_EXPORT === "1";
+const isLocalExport = process.env.NEXT_PUBLIC_LOCAL_EXPORT === "1";
 
 const nextConfig: NextConfig = {
-  ...(isStaticExport
+  ...(isStaticExport || isLocalExport
     ? {
         output: "export",
-        basePath: "/volleyrate",
+        ...(isStaticExport ? { basePath: "/volleyrate" } : {}),
         trailingSlash: true,
         images: { unoptimized: true },
       }

@@ -21,6 +21,7 @@ import {
   StagedImportPlan,
   VolleyRatePreferences,
 } from "@/lib/data-center";
+import { LocalSyncUiState } from "@/lib/local-sync";
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
@@ -48,6 +49,8 @@ interface DataCenterViewProps {
   watchlist: Record<string, WatchlistItem>;
   playerOverrides?: Record<string, Position>;
   preferences?: VolleyRatePreferences;
+  localSync?: LocalSyncUiState;
+  onManualLocalSync?: () => void;
   dcMeta: DataCenterMeta | null;
   onCommitMatches: (
     nextMatches: VBLineupMatchRaw[],
@@ -91,6 +94,8 @@ export function DataCenterView({
   watchlist,
   playerOverrides,
   preferences,
+  localSync,
+  onManualLocalSync,
   dcMeta,
   onCommitMatches,
   onCommitBaseline,
@@ -334,6 +339,65 @@ export function DataCenterView({
       </div>
 
       {/* Feedback */}
+      {localSync?.isLocalOrigin && (
+        <section
+          aria-label="Yerel otomatik senkronizasyon durumu"
+          className="rounded-xl bg-zinc-900/70 border border-cyan-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+        >
+          <div className="space-y-0.5 text-[11px]">
+            <div className="font-bold text-zinc-100 flex items-center gap-1.5 flex-wrap">
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  localSync.status === "offline" || localSync.status === "error"
+                    ? "bg-rose-400"
+                    : localSync.status === "checking" || localSync.status === "syncing"
+                      ? "bg-amber-400 animate-pulse"
+                      : "bg-emerald-400"
+                }`}
+              />
+              Yerel Otomatik Senkron (127.0.0.1)
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
+                {localSync.status === "checking"
+                  ? "Kontrol ediliyor..."
+                  : localSync.status === "syncing"
+                    ? "Eşitleniyor..."
+                    : localSync.status === "offline"
+                      ? "Çevrimdışı"
+                      : localSync.status === "error"
+                        ? "Hata"
+                        : "Bağlı"}
+              </span>
+              {localSync.pendingProfileRows > 0 && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                  Bekleyen pasör satırı: {localSync.pendingProfileRows}
+                </span>
+              )}
+              {localSync.partialErrorCount > 0 && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35">
+                  {localSync.partialErrorCount} kısmi uyarı
+                </span>
+              )}
+            </div>
+            <div className="text-zinc-400 font-mono text-[10px]">
+              {localSync.message ?? "Aynı köken üzerinden otomatik eşitleme hazır."}
+              {localSync.lastRunAt
+                ? ` · Son görev: ${localSync.lastRunAt.slice(0, 16).replace("T", " ")}`
+                : ""}
+            </div>
+          </div>
+          {onManualLocalSync && (
+            <button
+              type="button"
+              onClick={onManualLocalSync}
+              disabled={localSync.status === "checking" || localSync.status === "syncing"}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-semibold border border-cyan-500/35 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Şimdi Eşitle
+            </button>
+          )}
+        </section>
+      )}
       {statusMsg && (
         <div
           role="status"
