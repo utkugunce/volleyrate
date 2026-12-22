@@ -484,6 +484,14 @@ export function VBLineupV2Panel() {
         await dbSaveSetterEnrichment(plan.setterMerge.merged);
         setSetterEnrichment(plan.setterMerge.merged);
       }
+      if (plan.liberoEnrichmentToSave) {
+        await dbSaveLiberoEnrichment(plan.liberoEnrichmentToSave);
+        setLiberoEnrichment(plan.liberoEnrichmentToSave);
+      }
+      if (plan.liberoBaselineToSave && !liberoBaseline) {
+        await dbSaveLiberoBaseline(plan.liberoBaselineToSave);
+        setLiberoBaseline(plan.liberoBaselineToSave);
+      }
       // Only auto-apply baselines when none exists yet (never silently replace frozen baseline)
       if (
         plan.baselineV2Change &&
