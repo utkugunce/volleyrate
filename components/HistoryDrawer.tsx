@@ -160,10 +160,11 @@ export function HistoryDrawer({
                         e.stopPropagation();
                         onDelete(entry.id);
                       }}
-                      title="Maçı geçmişten sil"
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                      title="Bu maçı geçmişten sil"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium text-rose-300/90 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 transition-colors cursor-pointer shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3 h-3" />
+                      Sil
                     </button>
                   </div>
 

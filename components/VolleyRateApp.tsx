@@ -452,6 +452,8 @@ export function VolleyRateApp() {
             entries={history}
             config={config}
             onLoadDemo={handleLoadDemo}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onClearHistory={handleClearHistory}
           />
         ) : match ? (
           <div className="space-y-4">

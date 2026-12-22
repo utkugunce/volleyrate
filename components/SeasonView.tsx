@@ -7,8 +7,10 @@ import {
   ChevronUp,
   Download,
   Flame,
+  History,
   Search,
   Shield,
+  Trash2,
   Trophy,
   Users,
 } from "lucide-react";
@@ -24,6 +26,8 @@ interface SeasonViewProps {
   entries: SavedMatchEntry[];
   config: ScoringConfig;
   onLoadDemo: () => void;
+  onOpenHistory: () => void;
+  onClearHistory: () => void;
 }
 
 type SortKey =
@@ -57,13 +61,20 @@ function formatShortDate(iso: string): string {
   }
 }
 
-export function SeasonView({ entries, config, onLoadDemo }: SeasonViewProps) {
+export function SeasonView({
+  entries,
+  config,
+  onLoadDemo,
+  onOpenHistory,
+  onClearHistory,
+}: SeasonViewProps) {
   const [search, setSearch] = useState("");
   const [posFilter, setPosFilter] = useState<"ALL" | Position>("ALL");
   const [teamFilter, setTeamFilter] = useState<string>("ALL");
   const [minMatches, setMinMatches] = useState<number>(1);
   const [sortBy, setSortBy] = useState<SortKey>("avgRating");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const season = useMemo(
     () => aggregateSeasonStats(entries, config),
@@ -386,6 +397,46 @@ export function SeasonView({ entries, config, onLoadDemo }: SeasonViewProps) {
             <Download className="w-3.5 h-3.5 text-emerald-400" />
             CSV İndir
           </button>
+
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-zinc-700 transition-colors cursor-pointer"
+          >
+            <History className="w-3.5 h-3.5 text-cyan-400" />
+            Maçları Yönet
+          </button>
+
+          {confirmClear ? (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onClearHistory();
+                  setConfirmClear(false);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Evet, Tümünü Sil
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs border border-zinc-700 transition-colors cursor-pointer"
+              >
+                Vazgeç
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium border border-rose-500/30 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Geçmişi Temizle
+            </button>
+          )}
         </div>
       </div>
 
