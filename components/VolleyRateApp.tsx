@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Activity,
   ArrowUpDown,
@@ -42,6 +42,18 @@ import { TeamCard } from "./TeamCard";
 import { VBLineupV2Panel } from "./VBLineupV2Panel";
 
 const ACTIVE_CONFIG: ScoringConfig = DEFAULT_CONFIG;
+const emptySubscribe = () => () => {};
+
+function getDevEngineFlag(): "v1" | "v2" {
+  if (typeof window === "undefined") return "v2";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("engine") === "v1") return "v1";
+  } catch {
+    // ignore
+  }
+  return "v2";
+}
 
 function rosterSig(players: Array<{ no: number; name: string }>): string {
   return players
@@ -75,7 +87,11 @@ export function VolleyRateApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SavedMatchEntry[]>([]);
   const [playerOverrides, setPlayerOverrides] = useState<Record<string, Position>>({});
-  const [engineMode, setEngineMode] = useState<"v1" | "v2">("v1");
+  const engineMode = useSyncExternalStore(
+    emptySubscribe,
+    getDevEngineFlag,
+    () => "v2"
+  );
   const [viewMode, setViewMode] = useState<"match" | "season">("match");
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -524,58 +540,32 @@ export function VolleyRateApp() {
 
           {/* Controls */}
           <div className="flex items-center gap-2 overflow-x-auto">
-            {/* Local Pilot Engine Selector (v1 remains default) */}
-            <div
-              className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900 border border-zinc-800 shrink-0"
-              role="group"
-              aria-label="Puanlama motoru seçimi"
-            >
-              <button
-                type="button"
-                onClick={() => setEngineMode("v1")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                  engineMode === "v1"
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                v1
-              </button>
-              <button
-                type="button"
-                onClick={() => setEngineMode("v2")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                  engineMode === "v2"
-                    ? "bg-cyan-500/20 text-cyan-300"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                v2 Pilot
-              </button>
-            </div>
+            {engineMode === "v1" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Geçmiş</span>
+                  {history.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
+                      {history.length}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Geçmiş</span>
-              {history.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
-                  {history.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setBookmarkletOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
-            >
-              <Bookmark className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Tek Tık Yer İmi</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setBookmarkletOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Tek Tık Yer İmi</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>

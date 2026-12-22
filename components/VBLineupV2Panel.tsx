@@ -447,7 +447,7 @@ export function VBLineupV2Panel() {
             <div className="flex items-center gap-2 flex-wrap">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300">
                 <Database className="w-3.5 h-3.5" />
-                VolleyRate v2 — VBLineup Yerel Pilot
+                VolleyRate — VBLineup Veri Merkezi
               </span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
                 {VBLINEUP_ENGINE_VERSION}
