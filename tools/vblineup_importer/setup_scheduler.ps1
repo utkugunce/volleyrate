@@ -18,8 +18,8 @@ $pythonExe = if ($pythonw) { $pythonw } else { (Get-Command python.exe -ErrorAct
 $argList = "`"$ScriptPath`" --background --data-dir `"$DataDir`""
 $action = New-ScheduledTaskAction -Execute $pythonExe -Argument $argList -WorkingDirectory (Split-Path $ScriptPath -Parent)
 
-# Conservative match-day checks (Tue/Wed/Sat/Sun 22:30) + current-user logon catch-up (2-min delay)
-$triggerWeekly = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Tuesday,Wednesday,Saturday,Sunday -At "22:30"
+# Conservative daily check at 22:30 + current-user logon catch-up (2-min delay)
+$triggerDaily = New-ScheduledTaskTrigger -Daily -At "22:30"
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $triggerLogon.Delay = "PT2M"
 
@@ -35,7 +35,7 @@ $settings = New-ScheduledTaskSettingsSet `
 Register-ScheduledTask `
   -TaskName $TaskName `
   -Action $action `
-  -Trigger @($triggerWeekly, $triggerLogon) `
+  -Trigger @($triggerDaily, $triggerLogon) `
   -Settings $settings `
   -Description "VolleyRate conservative local-only background updater (no UI/folder popup, overlap-safe)" `
   -Force | Out-Null

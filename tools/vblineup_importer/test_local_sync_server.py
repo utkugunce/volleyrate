@@ -79,6 +79,16 @@ class TestSameOriginLocalServer(unittest.TestCase):
                 with self.assertRaises(HTTPError) as ctx:
                     urlopen(f"http://127.0.0.1:{port}/../data/volleyrate-bundle.json")
                 self.assertEqual(ctx.exception.code, 404)
+
+                # 5. DNS rebinding Host header rejected (403)
+                from urllib.request import Request
+                bad_host_req = Request(
+                    f"http://127.0.0.1:{port}/api/local-bundle/status",
+                    headers={"Host": "evil.example.com"},
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(bad_host_req)
+                self.assertEqual(ctx.exception.code, 403)
             finally:
                 server.shutdown()
                 server.server_close()

@@ -133,6 +133,20 @@ def resolve_static_file(ui_root: Path, url_path: str) -> Path | None:
     return None
 
 
+def is_allowed_host(host_header: str | None) -> bool:
+    """Protect against DNS rebinding by accepting only exact loopback Host headers."""
+    if not host_header:
+        return False
+    raw = host_header.strip().lower()
+    if raw.startswith("[::1]"):
+        rest = raw[5:]
+        return rest == "" or (rest.startswith(":") and rest[1:].isdigit())
+    if ":" in raw:
+        host, port = raw.rsplit(":", 1)
+        return host in ("127.0.0.1", "localhost") and port.isdigit()
+    return raw in ("127.0.0.1", "localhost")
+
+
 def make_handler(data_dir: Path, ui_dir: Path):
     bundle_path = data_dir / "volleyrate-bundle.json"
 
@@ -154,6 +168,10 @@ def make_handler(data_dir: Path, ui_dir: Path):
             self._send_bytes(code, raw, "application/json; charset=utf-8", cache="no-store")
 
         def do_GET(self):
+            if not is_allowed_host(self.headers.get("Host")):
+                self._send_json(403, {"ok": False, "error": "invalid_host"})
+                return
+
             path = urlsplit(self.path).path
 
             if path == "/health":

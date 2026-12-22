@@ -540,9 +540,16 @@ export function VBLineupV2Panel() {
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
+    // Periodically poll ONLY the lightweight local status endpoint while visible
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void runSameOriginSync(false);
+      }
+    }, 60_000);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(intervalId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isBootstrapping]);
