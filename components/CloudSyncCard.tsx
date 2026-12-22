@@ -15,14 +15,20 @@ import {
 
 interface CloudSyncCardProps {
   onApplyCloudBundle: (rawBundleText: string, matchCount: number) => Promise<void>;
+  onClearCloudCache?: () => Promise<void>;
+  localMatchCount?: number;
 }
 
-export function CloudSyncCard({ onApplyCloudBundle }: CloudSyncCardProps) {
+export function CloudSyncCard({
+  onApplyCloudBundle,
+  onClearCloudCache,
+}: CloudSyncCardProps) {
   const [session, setSession] = useState<CloudAuthSession | null>(() =>
     loadStoredCloudSession()
   );
-  const [email, setEmail] = useState("utkugunce@gmail.com");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [keepOfflineCache, setKeepOfflineCache] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -117,7 +123,12 @@ export function CloudSyncCard({ onApplyCloudBundle }: CloudSyncCardProps) {
     try {
       await signOutCloud(session);
       setSession(null);
-      setStatus("Bulut oturumu kapatıldı (yerel önbellek korundu).");
+      if (!keepOfflineCache && onClearCloudCache) {
+        await onClearCloudCache();
+        setStatus("Bulut oturumu kapatıldı ve yerel önbellek temizlendi.");
+      } else {
+        setStatus("Bulut oturumu kapatıldı (yerel önbellek isteğinizle korundu).");
+      }
     } finally {
       setBusy(false);
     }
@@ -181,28 +192,39 @@ export function CloudSyncCard({ onApplyCloudBundle }: CloudSyncCardProps) {
           </button>
         </form>
       ) : (
-        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-          <span className="font-mono text-zinc-300">{session.email}</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleManualSync()}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold border border-emerald-500/35 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Buluttan Eşitle
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Çıkış
-            </button>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+            <span className="font-mono text-zinc-300">{session.email}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleManualSync()}
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold border border-emerald-500/35 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Buluttan Eşitle
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Çıkış
+              </button>
+            </div>
           </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={keepOfflineCache}
+              onChange={(e) => setKeepOfflineCache(e.target.checked)}
+              className="rounded border-zinc-600 bg-zinc-900"
+            />
+            Çıkışta çevrimdışı yerel önbelleği koru (ortak cihazlarda kapalı tutun)
+          </label>
         </div>
       )}
     </section>

@@ -174,47 +174,69 @@ export async function signInWithPassword(
   return session;
 }
 
+let refreshInFlight: Promise<CloudAuthSession> | null = null;
+
+export function shouldSkipCloudSync(params: {
+  lastSha: string | null;
+  manifestSha: string;
+  localMatchCount: number;
+  force: boolean;
+}): boolean {
+  if (params.force) return false;
+  if (params.localMatchCount === 0) return false;
+  return Boolean(params.lastSha && params.lastSha === params.manifestSha);
+}
+
 export async function refreshCloudSession(
   session: CloudAuthSession
 ): Promise<CloudAuthSession> {
   if (Date.now() < session.expiresAt - 60_000) return session;
-  const resp = await fetch(
-    `${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`,
-    {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({ refresh_token: session.refreshToken }),
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const resp = await fetch(
+      `${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`,
+      {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ refresh_token: session.refreshToken }),
+      }
+    );
+    if (!resp.ok) {
+      saveCloudSession(null);
+      throw new Error("Oturum süresi doldu; lütfen yeniden giriş yapın.");
     }
-  );
-  if (!resp.ok) {
-    saveCloudSession(null);
-    throw new Error("Oturum süresi doldu; lütfen yeniden giriş yapın.");
+    const data = (await resp.json()) as {
+      access_token: string;
+      refresh_token: string;
+      expires_in: number;
+      user: { id: string; email: string };
+    };
+    if (!isAuthorizedOwner(data.user.id)) {
+      saveCloudSession(null);
+      throw new Error("Yetkisiz hesap.");
+    }
+    const next: CloudAuthSession = {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresAt: Date.now() + data.expires_in * 1000,
+      userId: data.user.id,
+      email: data.user.email,
+    };
+    saveCloudSession(next);
+    return next;
+  })();
+  try {
+    return await refreshInFlight;
+  } finally {
+    refreshInFlight = null;
   }
-  const data = (await resp.json()) as {
-    access_token: string;
-    refresh_token: string;
-    expires_in: number;
-    user: { id: string; email: string };
-  };
-  if (!isAuthorizedOwner(data.user.id)) {
-    saveCloudSession(null);
-    throw new Error("Yetkisiz hesap.");
-  }
-  const next: CloudAuthSession = {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token,
-    expiresAt: Date.now() + data.expires_in * 1000,
-    userId: data.user.id,
-    email: data.user.email,
-  };
-  saveCloudSession(next);
-  return next;
 }
 
 export async function signOutCloud(session: CloudAuthSession | null): Promise<void> {
   try {
     if (session?.accessToken) {
-      await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+      // Local-scope sign-out: keep other devices and the DPAPI updater session active.
+      await fetch(`${SUPABASE_URL}/auth/v1/logout?scope=local`, {
         method: "POST",
         headers: authHeaders(session.accessToken),
       });
@@ -223,6 +245,13 @@ export async function signOutCloud(session: CloudAuthSession | null): Promise<vo
     // Best-effort remote revoke
   } finally {
     saveCloudSession(null);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(STORAGE_CLOUD_LAST_SHA_KEY);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
