@@ -100,7 +100,7 @@ export function VolleyRateApp() {
           const awayParsed = parseBoxScore(payload.awayText ?? "");
 
           if (homeParsed.players.length > 0 || awayParsed.players.length > 0) {
-            const importedMatch: MatchData = {
+            const candidate: MatchData = {
               home: {
                 name: payload.homeName?.trim() || "Ev Sahibi",
                 players: homeParsed.players,
@@ -117,6 +117,33 @@ export function VolleyRateApp() {
               sourceUrl: payload.sourceUrl,
               fetchedAt: new Date().toISOString(),
             };
+
+            // Smart merge: if this match already exists in history and only 1 team was sent,
+            // merge the newly sent team into the opposite slot instead of wiping it!
+            const cid = getMatchHistoryId(candidate);
+            const prevEntry = savedHistory.find((e) => e.id === cid);
+            let importedMatch = candidate;
+            if (prevEntry && (candidate.home.players.length === 0 || candidate.away.players.length === 0)) {
+              const newSig = candidate.home.players.slice(0, 3).map((p) => `${p.no}:${p.name}`).join("|");
+              const oldHomeSig = prevEntry.match.home.players.slice(0, 3).map((p) => `${p.no}:${p.name}`).join("|");
+              if (candidate.away.players.length === 0 && newSig !== oldHomeSig && prevEntry.match.home.players.length > 0) {
+                importedMatch = {
+                  ...prevEntry.match,
+                  away: {
+                    name: prevEntry.match.away.name || candidate.away.name,
+                    players: candidate.home.players,
+                    format: candidate.home.format,
+                  },
+                  fetchedAt: new Date().toISOString(),
+                };
+              } else if (candidate.away.players.length === 0 && prevEntry.match.away.players.length > 0) {
+                importedMatch = {
+                  ...candidate,
+                  away: prevEntry.match.away,
+                };
+              }
+            }
+
             setMatch(importedMatch);
             setSourceLabel("Tek Tık Yer İmi (Bookmarklet)");
             setImportError(null);
