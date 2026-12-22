@@ -8,6 +8,7 @@ import {
   Download,
   FileJson,
   Lock,
+  Package,
   RefreshCw,
   ShieldCheck,
   Terminal,
@@ -16,9 +17,9 @@ import {
 } from "lucide-react";
 import {
   buildLocalBackupPayload,
-  computeIncrementalMerge,
-  IncrementalMergeResult,
-  parseLocalBackupPayload,
+  classifyAndPlanImportFiles,
+  StagedImportPlan,
+  VolleyRatePreferences,
 } from "@/lib/data-center";
 import {
   SetterEnrichmentFile,
@@ -29,6 +30,7 @@ import {
   VBLINEUP_ENGINE_VERSION,
   VBLineupBaseline,
 } from "@/lib/scoring-vblineup-v2";
+import { Position } from "@/lib/types";
 import { VBLineupMatchRaw } from "@/lib/vblineup-adapter";
 
 interface DataCenterViewProps {
@@ -44,6 +46,8 @@ interface DataCenterViewProps {
   setterEnrichment?: SetterEnrichmentFile | null;
   setterBaseline?: SetterFrozenBaselineBundle | null;
   watchlist: Record<string, WatchlistItem>;
+  playerOverrides?: Record<string, Position>;
+  preferences?: VolleyRatePreferences;
   dcMeta: DataCenterMeta | null;
   onCommitMatches: (
     nextMatches: VBLineupMatchRaw[],
@@ -55,11 +59,26 @@ interface DataCenterViewProps {
   onRestoreBackup: (params: {
     matches: VBLineupMatchRaw[];
     baseline: VBLineupBaseline | null;
+    setterEnrichment?: SetterEnrichmentFile | null;
+    setterBaseline?: SetterFrozenBaselineBundle | null;
     watchlist: Record<string, WatchlistItem>;
+    playerOverrides?: Record<string, Position>;
+    preferences?: VolleyRatePreferences | null;
     meta: DataCenterMeta;
   }) => Promise<void>;
   onClearAll: () => Promise<void>;
 }
+
+const KIND_BADGE: Record<string, string> = {
+  "bundle-v1": "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+  "backup-v3": "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
+  "backup-v2": "bg-amber-500/15 text-amber-300 border-amber-500/35",
+  matches: "bg-emerald-500/10 text-emerald-300 border-emerald-500/25",
+  "baseline-v2": "bg-cyan-500/10 text-cyan-300 border-cyan-500/25",
+  "setter-enrichment": "bg-blue-500/15 text-blue-300 border-blue-500/30",
+  "setter-baseline": "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+  invalid: "bg-rose-500/15 text-rose-300 border-rose-500/35",
+};
 
 export function DataCenterView({
   rawMatches,
@@ -70,6 +89,8 @@ export function DataCenterView({
   setterEnrichment,
   setterBaseline,
   watchlist,
+  playerOverrides,
+  preferences,
   dcMeta,
   onCommitMatches,
   onCommitBaseline,
@@ -80,162 +101,196 @@ export function DataCenterView({
 }: DataCenterViewProps) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [pendingMerge, setPendingMerge] = useState<{
-    result: IncrementalMergeResult;
-    fileName: string;
-  } | null>(null);
-  const [pendingBaseline, setPendingBaseline] = useState<{
-    next: VBLineupBaseline;
-    fileName: string;
-  } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isApplying, setIsApplying] = useState(false);
 
+  const [stagedPlan, setStagedPlan] = useState<StagedImportPlan | null>(null);
+  const [allowReplaceV2Baseline, setAllowReplaceV2Baseline] = useState(false);
+  const [allowReplaceSetterBaseline, setAllowReplaceSetterBaseline] =
+    useState(false);
+
+  const dropFileRef = useRef<HTMLInputElement>(null);
   const matchFileRef = useRef<HTMLInputElement>(null);
   const baselineFileRef = useRef<HTMLInputElement>(null);
   const setterEnrichRef = useRef<HTMLInputElement>(null);
   const setterBaselineRef = useRef<HTMLInputElement>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
 
-  const handleStageSetterEnrichment = async (file: File) => {
+  const stageFiles = async (fileList: FileList | File[]) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as SetterEnrichmentFile;
-      if (!parsed || typeof parsed !== "object" || !parsed.rows) {
-        setErrorMsg("Geçersiz setter_profiles.json formatı.");
-        return;
-      }
-      if (onCommitSetterEnrichment) {
-        await onCommitSetterEnrichment(parsed);
-        setStatusMsg(
-          `Pasör zenginleştirme yüklendi: ${parsed.matched_setter_match_rows ?? Object.keys(parsed.rows).length} satır.`
-        );
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Pasör dosyası okunamadı.");
-    }
-  };
+    const arr = Array.from(fileList);
+    if (arr.length === 0) return;
 
-  const handleStageSetterBaseline = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as SetterFrozenBaselineBundle;
-      if (!parsed || !parsed.baselineVersion || !parsed.assistPct) {
-        setErrorMsg("Geçersiz setter-v1-baseline.json formatı.");
-        return;
-      }
-      if (onCommitSetterBaseline) {
-        await onCommitSetterBaseline(parsed);
-        setStatusMsg(
-          `Setter v1 baseline yüklendi: ${parsed.baselineVersion} (λ=0.50 dondurulmuş).`
-        );
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Setter baseline okunamadı.");
-    }
-  };
-
-  const handleStageMatchesFile = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as unknown;
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed &&
-            typeof parsed === "object" &&
-            Array.isArray((parsed as { matches?: unknown[] }).matches)
-          ? (parsed as { matches: unknown[] }).matches
-          : [];
-      const result = computeIncrementalMerge(rawMatches, list);
-      if (
-        result.addedCount === 0 &&
-        result.updatedDatesCount === 0 &&
-        result.skippedDuplicates === 0 &&
-        result.incompleteCount === 0
-      ) {
-        setErrorMsg(
-          "Dosyada geçerli vblineup-boxscore-0.1 maç verisi bulunamadı."
-        );
-        return;
-      }
-      // If local store is empty, apply immediately on first import for frictionless onboarding
-      if (rawMatches.length === 0 && result.addedCount > 0) {
-        const meta: DataCenterMeta = {
-          lastUpdatedAt: new Date().toISOString(),
-          lastImportSource: file.name,
-          lastAddedCount: result.addedCount,
-          lastSkippedDuplicates: result.skippedDuplicates,
-        };
-        await onCommitMatches(result.merged, meta);
-        setStatusMsg(
-          `${result.addedCount} maç içe aktarıldı (${result.skippedDuplicates} mükerrer, ${result.incompleteCount} eksik atlandı).`
-        );
-        return;
-      }
-      setPendingMerge({ result, fileName: file.name });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Dosya okunamadı.");
-    }
-  };
-
-  const handleConfirmMerge = async () => {
-    if (!pendingMerge) return;
-    const { result, fileName } = pendingMerge;
-    const meta: DataCenterMeta = {
-      lastUpdatedAt: new Date().toISOString(),
-      lastImportSource: fileName,
-      lastAddedCount: result.addedCount,
-      lastSkippedDuplicates: result.skippedDuplicates,
-    };
-    await onCommitMatches(result.merged, meta);
-    setPendingMerge(null);
-    setStatusMsg(
-      `Artımlı güncelleme tamamlandı: +${result.addedCount} yeni maç, ${result.updatedDatesCount} tarih güncellendi, ${result.skippedDuplicates} mükerrer korundu.`
-    );
-  };
-
-  const handleStageBaselineFile = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as VBLineupBaseline;
-      if (!parsed?.baselineVersion || !parsed?.skills || !parsed?.roleZShift) {
-        setErrorMsg("Geçersiz baseline JSON formatı.");
-        return;
-      }
-      // Freeze guard: never overwrite an already-calibrated baseline silently
-      if (baseline.calibrated) {
-        setPendingBaseline({ next: parsed, fileName: file.name });
-        return;
-      }
-      await onCommitBaseline(parsed);
-      setStatusMsg(
-        `Baseline yüklendi: ${parsed.baselineVersion} (${parsed.calibrationMatches} maç)`
+      const inputs = await Promise.all(
+        arr.map(async (f) => ({
+          fileName: f.name,
+          rawText: await f.text(),
+        }))
       );
+      const plan = classifyAndPlanImportFiles({
+        inputs,
+        currentMatches: rawMatches,
+        currentBaselineV2: baseline.calibrated ? baseline : null,
+        currentSetterEnrichment: setterEnrichment ?? null,
+        currentSetterBaseline: setterBaseline ?? null,
+      });
+
+      setAllowReplaceV2Baseline(false);
+      setAllowReplaceSetterBaseline(false);
+
+      if (!plan.hasValidData) {
+        setStagedPlan(plan);
+        setErrorMsg(
+          "Seçilen dosyalarda içe aktarılabilir geçerli VolleyRate verisi bulunamadı."
+        );
+        return;
+      }
+
+      setStagedPlan(plan);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Baseline okunamadı.");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Dosyalar okunamadı."
+      );
     }
   };
 
-  const handleConfirmBaseline = async () => {
-    if (!pendingBaseline) return;
-    await onCommitBaseline(pendingBaseline.next);
-    setStatusMsg(
-      `Baseline güncellendi: ${pendingBaseline.next.baselineVersion} (${pendingBaseline.next.calibrationMatches} maç)`
-    );
-    setPendingBaseline(null);
+  const handleConfirmPlan = async () => {
+    if (!stagedPlan || !stagedPlan.hasValidData) return;
+    setIsApplying(true);
+    setErrorMsg(null);
+    try {
+      const parts: string[] = [];
+      const sourceNames = stagedPlan.files
+        .filter((f) => f.kind !== "invalid")
+        .map((f) => f.fileName)
+        .join(", ");
+
+      const nextBaselineV2 =
+        stagedPlan.baselineV2Change &&
+        !stagedPlan.baselineV2Change.isSameAsCurrent &&
+        (!stagedPlan.baselineV2Change.requiresConfirmation ||
+          allowReplaceV2Baseline)
+          ? stagedPlan.baselineV2Change.next
+          : baseline.calibrated
+            ? baseline
+            : null;
+
+      const nextSetterBaseline =
+        stagedPlan.setterBaselineChange &&
+        !stagedPlan.setterBaselineChange.isSameAsCurrent &&
+        (!stagedPlan.setterBaselineChange.requiresConfirmation ||
+          allowReplaceSetterBaseline)
+          ? stagedPlan.setterBaselineChange.next
+          : setterBaseline ?? null;
+
+      const shouldApplyBackupRestore =
+        stagedPlan.isPersonalBackupIncluded &&
+        (stagedPlan.watchlistToMerge !== null ||
+          stagedPlan.overridesToMerge !== null ||
+          stagedPlan.preferencesToRestore !== null);
+
+      const meta: DataCenterMeta = {
+        lastUpdatedAt: new Date().toISOString(),
+        lastImportSource: sourceNames || "Veri Merkezi",
+        lastAddedCount: stagedPlan.matchesMerge?.addedCount ?? 0,
+        lastSkippedDuplicates: stagedPlan.matchesMerge?.skippedDuplicates ?? 0,
+      };
+
+      if (shouldApplyBackupRestore) {
+        const mergedWatchlist = stagedPlan.watchlistToMerge
+          ? { ...watchlist, ...stagedPlan.watchlistToMerge }
+          : watchlist;
+        const mergedOverrides = stagedPlan.overridesToMerge
+          ? { ...(playerOverrides ?? {}), ...stagedPlan.overridesToMerge }
+          : playerOverrides ?? {};
+        await onRestoreBackup({
+          matches: stagedPlan.matchesMerge?.merged ?? rawMatches,
+          baseline: nextBaselineV2,
+          setterEnrichment:
+            stagedPlan.setterMerge?.merged ?? setterEnrichment ?? null,
+          setterBaseline: nextSetterBaseline,
+          watchlist: mergedWatchlist,
+          playerOverrides: mergedOverrides,
+          preferences: stagedPlan.preferencesToRestore ?? null,
+          meta,
+        });
+        parts.push("Tam yedek geri yüklendi");
+      } else {
+        if (stagedPlan.matchesMerge) {
+          await onCommitMatches(stagedPlan.matchesMerge.merged, meta);
+          parts.push(
+            `+${stagedPlan.matchesMerge.addedCount} yeni maç, ${stagedPlan.matchesMerge.updatedDatesCount} tarih güncellendi, ${stagedPlan.matchesMerge.skippedDuplicates} mükerrer korundu`
+          );
+        }
+        if (stagedPlan.setterMerge && onCommitSetterEnrichment) {
+          await onCommitSetterEnrichment(stagedPlan.setterMerge.merged);
+          parts.push(
+            `Pasör satırları: +${stagedPlan.setterMerge.addedRows} yeni, ${stagedPlan.setterMerge.updatedRows} güncellendi`
+          );
+        }
+        if (
+          stagedPlan.baselineV2Change &&
+          !stagedPlan.baselineV2Change.isSameAsCurrent &&
+          (!stagedPlan.baselineV2Change.requiresConfirmation ||
+            allowReplaceV2Baseline)
+        ) {
+          await onCommitBaseline(stagedPlan.baselineV2Change.next);
+          parts.push(
+            `v2 baseline güncellendi (${stagedPlan.baselineV2Change.nextVersion})`
+          );
+        }
+        if (
+          stagedPlan.setterBaselineChange &&
+          !stagedPlan.setterBaselineChange.isSameAsCurrent &&
+          (!stagedPlan.setterBaselineChange.requiresConfirmation ||
+            allowReplaceSetterBaseline) &&
+          onCommitSetterBaseline
+        ) {
+          await onCommitSetterBaseline(stagedPlan.setterBaselineChange.next);
+          parts.push(
+            `Setter v1 baseline güncellendi (${stagedPlan.setterBaselineChange.nextVersion})`
+          );
+        }
+      }
+
+      if (
+        stagedPlan.baselineV2Change?.requiresConfirmation &&
+        !allowReplaceV2Baseline
+      ) {
+        parts.push("Mevcut v2 baseline korundu");
+      }
+      if (
+        stagedPlan.setterBaselineChange?.requiresConfirmation &&
+        !allowReplaceSetterBaseline
+      ) {
+        parts.push("Mevcut Setter v1 baseline korundu");
+      }
+      if (stagedPlan.hasErrors) {
+        parts.push("Hatalı dosyalar atlandı");
+      }
+
+      setStagedPlan(null);
+      setStatusMsg(parts.join(" · ") || "İçe aktarma tamamlandı.");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "İçe aktarma sırasında hata oluştu."
+      );
+    } finally {
+      setIsApplying(false);
+    }
   };
 
   const handleExportBackup = () => {
     const payload = buildLocalBackupPayload({
       matches: rawMatches,
       baseline: baseline.calibrated ? baseline : null,
+      setterEnrichment: setterEnrichment ?? null,
+      setterBaseline: setterBaseline ?? null,
       watchlist,
+      playerOverrides: playerOverrides ?? {},
+      preferences: preferences ?? null,
       meta: dcMeta,
     });
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -245,38 +300,18 @@ export function DataCenterView({
     const a = document.createElement("a");
     const stamp = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `volleyrate-yedek-${stamp}.json`;
+    a.download = `volleyrate-yedek-v3-${stamp}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMsg("Yerel yedek (.json) indirildi.");
+    setStatusMsg(
+      "Tam kişisel yedek (v3: 4 veri seti + izleme notları + tercihler) indirildi."
+    );
   };
 
-  const handleImportBackup = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const payload = parseLocalBackupPayload(text);
-      const merge = computeIncrementalMerge(rawMatches, payload.matches);
-      const nextMeta: DataCenterMeta = {
-        lastUpdatedAt: new Date().toISOString(),
-        lastImportSource: `Yedek: ${file.name}`,
-        lastAddedCount: merge.addedCount,
-        lastSkippedDuplicates: merge.skippedDuplicates,
-      };
-      await onRestoreBackup({
-        matches: merge.merged,
-        baseline: payload.baseline,
-        watchlist: { ...watchlist, ...payload.watchlist },
-        meta: nextMeta,
-      });
-      setStatusMsg(
-        `Yedek geri yüklendi: +${merge.addedCount} yeni maç, ${merge.skippedDuplicates} mevcut maç korundu, ${Object.keys(payload.watchlist).length} izleme notu.`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Yedek okunamadı.");
-    }
-  };
+  const hasBaselineReplacementWarning = Boolean(
+    stagedPlan?.baselineV2Change?.requiresConfirmation ||
+      stagedPlan?.setterBaselineChange?.requiresConfirmation
+  );
 
   return (
     <div className="space-y-4 max-w-4xl mx-auto min-w-0">
@@ -288,8 +323,9 @@ export function DataCenterView({
             Veri Merkezi 2.0
           </h2>
           <p className="text-[11px] text-zinc-400 mt-0.5">
-            Artımlı yerel güncelleme, dondurulmuş baseline koruması ve
-            IndexedDB yedekleme. Hiçbir veri depoya gömülmez.
+            Tek paketle güncelleme, sürükle-bırak içe aktarım, dondurulmuş
+            baseline koruması ve tam kişisel yedekleme. Hiçbir veri depoya
+            gömülmez.
           </p>
         </div>
         <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-zinc-900 text-zinc-300 border border-zinc-800">
@@ -299,90 +335,278 @@ export function DataCenterView({
 
       {/* Feedback */}
       {statusMsg && (
-        <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+        <div
+          role="status"
+          className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2"
+        >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{statusMsg}</span>
         </div>
       )}
       {errorMsg && (
-        <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+        <div
+          role="alert"
+          className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2"
+        >
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
-      {/* Incremental Merge Preview Confirmation */}
-      {pendingMerge && (
-        <section className="rounded-xl bg-cyan-950/35 border border-cyan-500/40 p-4 space-y-3">
+      {/* Unified Single Drag-and-Drop Zone */}
+      <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(true);
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(false);
+          if (e.dataTransfer.files?.length) {
+            void stageFiles(e.dataTransfer.files);
+          }
+        }}
+        onClick={() => dropFileRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            dropFileRef.current?.click();
+          }
+        }}
+        role="button"
+        tabIndex={0}
+        aria-label="VolleyRate JSON paketini veya dosyalarını sürükleyip bırakın"
+        className={`rounded-xl border-2 border-dashed p-5 sm:p-6 text-center transition-colors cursor-pointer select-none ${
+          isDragging
+            ? "border-emerald-400 bg-emerald-500/10"
+            : "border-zinc-700 hover:border-cyan-500/50 bg-zinc-900/60"
+        }`}
+      >
+        <div className="mx-auto w-10 h-10 rounded-full bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center mb-2.5">
+          <Package className="w-5 h-5 text-cyan-300" />
+        </div>
+        <div className="text-xs sm:text-sm font-bold text-zinc-100">
+          Tek Dosya veya Çoklu JSON Sürükle &amp; Bırak
+        </div>
+        <p className="text-[11px] text-zinc-400 mt-1 max-w-xl mx-auto">
+          <code className="font-mono text-emerald-300">
+            volleyrate-bundle.json
+          </code>{" "}
+          (güncelleme paketi),{" "}
+          <code className="font-mono text-cyan-300">
+            volleyrate-yedek-v3.json
+          </code>{" "}
+          (tam kişisel yedek / eski v2) veya 4 ayrı JSON dosyasını aynı anda
+          bırakın. Dosya türü içeriğinden otomatik tanınır.
+        </p>
+        <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold border border-zinc-700">
+          <Upload className="w-3.5 h-3.5 text-cyan-300" />
+          Dosya Seç (Çoklu)
+        </div>
+      </section>
+
+      {/* Unified Staging Preview & Confirmation */}
+      {stagedPlan && (
+        <section
+          aria-label="İçe aktarma önizlemesi"
+          className="rounded-xl bg-zinc-900 border border-cyan-500/40 p-4 space-y-3"
+        >
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div>
               <h3 className="text-xs font-bold text-cyan-200 flex items-center gap-1.5">
                 <RefreshCw className="w-3.5 h-3.5" />
-                Artımlı Güncelleme Önizlemesi ({pendingMerge.fileName})
+                İçe Aktarma Önizlemesi
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
+                  {stagedPlan.kindSummary === "bundle"
+                    ? "Veri Güncelleme Paketi"
+                    : stagedPlan.kindSummary === "backup"
+                      ? "Tam Kişisel Yedek"
+                      : stagedPlan.kindSummary === "mixed"
+                        ? "Karma Dosyalar"
+                        : "Tekil JSON"}
+                </span>
               </h3>
-              <p className="text-[11px] text-zinc-300 mt-1 font-mono">
-                +{pendingMerge.result.addedCount} yeni maç ·{" "}
-                {pendingMerge.result.updatedDatesCount} tarih güncellemesi ·{" "}
-                {pendingMerge.result.skippedDuplicates} mükerrer atlandı ·{" "}
-                {pendingMerge.result.incompleteCount} eksik ·{" "}
-                {pendingMerge.result.invalidCount} geçersiz
-              </p>
+              {!stagedPlan.isPersonalBackupIncluded && stagedPlan.hasValidData && (
+                <p className="text-[11px] text-emerald-300/90 mt-1">
+                  Bu bir veri güncelleme işlemidir: yerel izleme listeniz,
+                  notlarınız ve tercihleriniz <strong>korunur</strong>.
+                </p>
+              )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              {stagedPlan.hasValidData && (
+                <button
+                  type="button"
+                  disabled={isApplying}
+                  onClick={() => void handleConfirmPlan()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isApplying ? "Uygulanıyor..." : "Onayla ve Uygula"}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void handleConfirmMerge()}
-                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold cursor-pointer"
-              >
-                Onayla ve Birleştir
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingMerge(null)}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs border border-zinc-700 cursor-pointer"
+                disabled={isApplying}
+                onClick={() => setStagedPlan(null)}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs border border-zinc-700 cursor-pointer"
               >
                 İptal
               </button>
             </div>
           </div>
-        </section>
-      )}
 
-      {/* Frozen Baseline Confirmation */}
-      {pendingBaseline && (
-        <section className="rounded-xl bg-amber-950/35 border border-amber-500/40 p-4 space-y-3">
-          <div className="flex items-start justify-between gap-2 flex-wrap">
-            <div>
-              <h3 className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+          {/* Per-file classification list */}
+          <ul className="space-y-1.5">
+            {stagedPlan.files.map((f, idx) => (
+              <li
+                key={`${f.fileName}-${idx}`}
+                className="flex items-center justify-between gap-2 flex-wrap rounded-lg bg-zinc-950/60 border border-zinc-800 px-3 py-2 text-[11px]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 ${
+                      KIND_BADGE[f.kind] ?? KIND_BADGE.invalid
+                    }`}
+                  >
+                    {f.label}
+                  </span>
+                  <span className="font-mono text-zinc-200 truncate">
+                    {f.fileName}
+                  </span>
+                </div>
+                <span
+                  className={`text-[11px] ${
+                    f.kind === "invalid" ? "text-rose-300" : "text-zinc-400"
+                  }`}
+                >
+                  {f.error ? f.error : f.detail}
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          {/* Aggregated delta summary */}
+          {stagedPlan.hasValidData && (
+            <div className="rounded-lg bg-zinc-950/50 border border-zinc-800/80 p-3 space-y-1 text-[11px] font-mono">
+              {stagedPlan.matchesMerge && (
+                <div className="text-zinc-200">
+                  Maçlar:{" "}
+                  <span className="text-emerald-300">
+                    +{stagedPlan.matchesMerge.addedCount} yeni
+                  </span>{" "}
+                  · {stagedPlan.matchesMerge.updatedDatesCount} tarih güncel ·{" "}
+                  {stagedPlan.matchesMerge.skippedDuplicates} mükerrer atlandı ·{" "}
+                  {stagedPlan.matchesMerge.incompleteCount} eksik ·{" "}
+                  {stagedPlan.matchesMerge.invalidCount} geçersiz
+                </div>
+              )}
+              {stagedPlan.setterMerge && (
+                <div className="text-zinc-200">
+                  Pasör satırları:{" "}
+                  <span className="text-blue-300">
+                    +{stagedPlan.setterMerge.addedRows} yeni
+                  </span>{" "}
+                  · {stagedPlan.setterMerge.updatedRows} güncellendi ·{" "}
+                  {stagedPlan.setterMerge.unchangedRows} korundu (toplam{" "}
+                  {stagedPlan.setterMerge.merged.matched_setter_match_rows}/
+                  {stagedPlan.setterMerge.merged.expected_setter_match_rows})
+                </div>
+              )}
+              {stagedPlan.baselineV2Change && (
+                <div className="text-zinc-300">
+                  v2 Baseline:{" "}
+                  {stagedPlan.baselineV2Change.isSameAsCurrent
+                    ? `Değişiklik yok (${stagedPlan.baselineV2Change.nextVersion})`
+                    : stagedPlan.baselineV2Change.requiresConfirmation
+                      ? `⚠ Değişiklik bekleniyor: ${stagedPlan.baselineV2Change.currentVersion} → ${stagedPlan.baselineV2Change.nextVersion}`
+                      : `İlk yükleme (${stagedPlan.baselineV2Change.nextVersion})`}
+                </div>
+              )}
+              {stagedPlan.setterBaselineChange && (
+                <div className="text-zinc-300">
+                  Setter v1 Baseline:{" "}
+                  {stagedPlan.setterBaselineChange.isSameAsCurrent
+                    ? `Değişiklik yok (${stagedPlan.setterBaselineChange.nextVersion})`
+                    : stagedPlan.setterBaselineChange.requiresConfirmation
+                      ? `⚠ Değişiklik bekleniyor: ${stagedPlan.setterBaselineChange.currentVersion} → ${stagedPlan.setterBaselineChange.nextVersion}`
+                      : `İlk yükleme (${stagedPlan.setterBaselineChange.nextVersion})`}
+                </div>
+              )}
+              {stagedPlan.isPersonalBackupIncluded && (
+                <div className="text-cyan-300">
+                  Kişisel veri:{" "}
+                  {Object.keys(stagedPlan.watchlistToMerge ?? {}).length} izleme
+                  notu ·{" "}
+                  {Object.keys(stagedPlan.overridesToMerge ?? {}).length}{" "}
+                  pozisyon düzeltmesi
+                  {stagedPlan.preferencesToRestore
+                    ? ` · Tercihler (${stagedPlan.preferencesToRestore.theme}/${stagedPlan.preferencesToRestore.density})`
+                    : ""}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Explicit frozen baseline replacement checkboxes */}
+          {hasBaselineReplacementWarning && (
+            <div className="rounded-lg bg-amber-950/35 border border-amber-500/40 p-3 space-y-2">
+              <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5" />
                 Dondurulmuş Baseline Değişikliği Onayı
-              </h3>
-              <p className="text-[11px] text-zinc-300 mt-1">
-                Mevcut: <code className="font-mono">{baseline.baselineVersion}</code>{" "}
-                → Yeni:{" "}
-                <code className="font-mono">
-                  {pendingBaseline.next.baselineVersion}
-                </code>{" "}
-                ({pendingBaseline.next.calibrationMatches} maç)
-              </p>
+              </div>
+              {stagedPlan.baselineV2Change?.requiresConfirmation && (
+                <label className="flex items-start gap-2 text-[11px] text-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowReplaceV2Baseline}
+                    onChange={(e) => setAllowReplaceV2Baseline(e.target.checked)}
+                    className="mt-0.5 accent-amber-400"
+                  />
+                  <span>
+                    Mevcut v2 baseline (
+                    <code className="font-mono">
+                      {stagedPlan.baselineV2Change.currentVersion}
+                    </code>
+                    ) yerine{" "}
+                    <code className="font-mono">
+                      {stagedPlan.baselineV2Change.nextVersion}
+                    </code>{" "}
+                    sürümünü yükle (işaretlenmezse mevcut korunur).
+                  </span>
+                </label>
+              )}
+              {stagedPlan.setterBaselineChange?.requiresConfirmation && (
+                <label className="flex items-start gap-2 text-[11px] text-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowReplaceSetterBaseline}
+                    onChange={(e) =>
+                      setAllowReplaceSetterBaseline(e.target.checked)
+                    }
+                    className="mt-0.5 accent-amber-400"
+                  />
+                  <span>
+                    Mevcut Setter v1 baseline (
+                    <code className="font-mono">
+                      {stagedPlan.setterBaselineChange.currentVersion}
+                    </code>
+                    ) yerine{" "}
+                    <code className="font-mono">
+                      {stagedPlan.setterBaselineChange.nextVersion}
+                    </code>{" "}
+                    sürümünü yükle (işaretlenmezse mevcut korunur).
+                  </span>
+                </label>
+              )}
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleConfirmBaseline()}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold cursor-pointer"
-              >
-                Evet, Güncelle
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingBaseline(null)}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs border border-zinc-700 cursor-pointer"
-              >
-                Vazgeç
-              </button>
-            </div>
-          </div>
+          )}
         </section>
       )}
 
@@ -564,27 +788,32 @@ export function DataCenterView({
         </div>
       </section>
 
-      {/* Backup / Restore */}
+      {/* Full Personal Backup / Restore (v3) */}
       <section className="rounded-xl bg-zinc-900/60 border border-zinc-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h3 className="text-xs font-bold text-zinc-100 flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            Yerel Yedekleme &amp; Geri Yükleme
+            Tam Kişisel Yedekleme &amp; Geri Yükleme (v3)
           </h3>
           <p className="text-[11px] text-zinc-400 mt-0.5">
-            Maçlar, baseline ve kişisel izleme notlarını tek bir JSON yedeğinde
-            saklayın.
+            4 veri seti (maçlar, v2 baseline, pasör profilleri, pasör baseline)
+            + izleme listesi, notlar ve tercihler tek JSON yedeğinde saklanır.
+            Eski v2 yedekleri de desteklenir.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             type="button"
             onClick={handleExportBackup}
-            disabled={rawMatches.length === 0 && Object.keys(watchlist).length === 0}
+            disabled={
+              rawMatches.length === 0 &&
+              Object.keys(watchlist).length === 0 &&
+              !setterEnrichment
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold border border-zinc-700 cursor-pointer disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
-            Yedek İndir
+            Tam Yedek İndir (v3)
           </button>
           <button
             type="button"
@@ -592,7 +821,7 @@ export function DataCenterView({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-cyan-300 text-xs font-semibold border border-cyan-500/30 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            Geri Yükle
+            Yedek Geri Yükle
           </button>
         </div>
       </section>
@@ -601,26 +830,36 @@ export function DataCenterView({
       <section className="rounded-xl bg-zinc-900/45 border border-zinc-800/80 p-3.5 space-y-1.5 text-[11px]">
         <h3 className="font-semibold text-zinc-200 flex items-center gap-1.5">
           <Terminal className="w-3.5 h-3.5 text-zinc-400" />
-          Yerel Artımlı Veri Toplama (GitHub Pages&apos;den Bağımsız)
+          Masaüstü Tek Tık Güncelleyici (<code className="font-mono text-emerald-300">VolleyRate-Guncelle.bat</code>)
         </h3>
         <p className="text-zinc-400 leading-relaxed">
-          Yeni tamamlanan maçları çekmek için harici companion script yerel
-          bilgisayarınızda çalışır, robots.txt/erişim sınırlarına uyar,
-          mükerrerleri atlar ve baseline dosyasını değiştirmez. Üretilen{" "}
-          <code className="font-mono text-zinc-200">matches.json</code>{" "}
-          dosyasını yukarıdan artımlı olarak birleştirebilirsiniz.
+          Yeni maçları çeker, eksik veya yeni pasör profillerini yeniler,
+          dondurulmuş baseline dosyalarını korur ve yukarıya sürükleyip
+          bırakabileceğiniz tek{" "}
+          <code className="font-mono text-zinc-200">volleyrate-bundle.json</code>{" "}
+          dosyasını atomik olarak üretir.
         </p>
       </section>
 
       {/* Hidden inputs */}
+      <input
+        ref={dropFileRef}
+        type="file"
+        multiple
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void stageFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
       <input
         ref={matchFileRef}
         type="file"
         accept="application/json,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleStageMatchesFile(f);
+          if (e.target.files?.length) void stageFiles(e.target.files);
           e.target.value = "";
         }}
       />
@@ -630,8 +869,7 @@ export function DataCenterView({
         accept="application/json,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleStageBaselineFile(f);
+          if (e.target.files?.length) void stageFiles(e.target.files);
           e.target.value = "";
         }}
       />
@@ -641,8 +879,7 @@ export function DataCenterView({
         accept="application/json,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleStageSetterEnrichment(f);
+          if (e.target.files?.length) void stageFiles(e.target.files);
           e.target.value = "";
         }}
       />
@@ -652,8 +889,7 @@ export function DataCenterView({
         accept="application/json,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleStageSetterBaseline(f);
+          if (e.target.files?.length) void stageFiles(e.target.files);
           e.target.value = "";
         }}
       />
@@ -663,21 +899,21 @@ export function DataCenterView({
         accept="application/json,.json"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleImportBackup(f);
+          if (e.target.files?.length) void stageFiles(e.target.files);
           e.target.value = "";
         }}
       />
 
       {/* Danger Zone */}
-      {(rawMatches.length > 0 || baseline.calibrated) && (
+      {(rawMatches.length > 0 || baseline.calibrated || setterEnrichment) && (
         <section className="rounded-xl bg-zinc-900/50 border border-rose-500/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-semibold text-zinc-200">
               Yerel Depolamayı Temizle
             </h3>
             <p className="text-[11px] text-zinc-500 mt-0.5">
-              Tarayıcıdaki kayıtlı maçları ve baseline dosyasını kaldırır.
+              Tarayıcıdaki kayıtlı maçları, pasör verilerini ve baseline
+              dosyalarını kaldırır.
             </p>
           </div>
           <button
