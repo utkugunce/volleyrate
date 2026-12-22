@@ -46,6 +46,8 @@ export interface ScoutingPlayerRecord {
   avgCoverage: number;
   isLimited: boolean;
   isProvisional: boolean;
+  limitedMatchesCount: number;
+  provisionalMatchesCount: number;
   sampleMeaningful: boolean;
   posRank: number;
   posCount: number;
@@ -278,8 +280,10 @@ export function buildScoutingProfiles(
       trend,
       trendDelta,
       avgCoverage: count > 0 ? a.covSum / count : 0,
-      isLimited: a.limitedCount > 0 || a.position === "S",
-      isProvisional: a.provisionalCount > 0 || a.position === "S",
+      isLimited: a.limitedCount > 0,
+      isProvisional: a.provisionalCount > 0,
+      limitedMatchesCount: a.limitedCount,
+      provisionalMatchesCount: a.provisionalCount,
       sampleMeaningful: count >= 5,
       posRank: 1,
       posCount: 1,

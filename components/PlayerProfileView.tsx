@@ -41,6 +41,8 @@ export interface PlayerProfileSummary {
   avgRating: number;
   avgCoverage: number;
   isLimited: boolean;
+  limitedMatchesCount?: number;
+  provisionalMatchesCount?: number;
   ptsPerMatch: number;
   blocksPerMatch: number;
   acesPerMatch: number;
@@ -203,6 +205,10 @@ export function PlayerProfileView({
             {player.isLimited && (
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
                 Geçici
+                {typeof player.limitedMatchesCount === "number" &&
+                player.limitedMatchesCount > 0
+                  ? ` (${player.limitedMatchesCount}/${player.matches})`
+                  : ""}
               </span>
             )}
           </div>

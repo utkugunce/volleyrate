@@ -451,7 +451,7 @@ export function buildTeamAnalytics(
           matches: p.matches,
           avgRating: p.matches > 0 ? p.ratingSum / p.matches : 0,
           ptsTotal: p.ptsTotal,
-          isLimited: p.limitedCount > 0 || p.position === "S",
+          isLimited: p.limitedCount > 0,
         }))
         .sort((a, b) => b.avgRating - a.avgRating)
         .slice(0, 6);
