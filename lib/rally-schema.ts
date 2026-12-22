@@ -113,6 +113,7 @@ export function validateRallyMatch(match: RallyMatchRecord): RallyMatchValidatio
     let countedAway = 0;
     let replayedCount = 0;
 
+    let prevWinner: RallySide | null = null;
     for (const r of s.rallies ?? []) {
       if (seen.has(r.rallyNumber)) {
         dupes.push(r.rallyNumber);
@@ -124,12 +125,43 @@ export function validateRallyMatch(match: RallyMatchRecord): RallyMatchValidatio
         sErrors.push(`Set ${s.setNumber} R${r.rallyNumber}: invalid servingTeam`);
       }
 
-      // Check touch ordering
+      // Serving sequence check: winner of previous scored rally must serve next
+      if (prevWinner !== null && r.servingTeam !== prevWinner) {
+        sErrors.push(
+          `Set ${s.setNumber} R${r.rallyNumber}: serving sequence mismatch (expected ${prevWinner}, got ${r.servingTeam})`
+        );
+      }
+
+      // Check touch ordering & attackZone vs lineupAtTouch consistency
       if (Array.isArray(r.touches)) {
         for (let i = 1; i < r.touches.length; i += 1) {
           if (r.touches[i].order <= r.touches[i - 1].order) {
             sErrors.push(`Set ${s.setNumber} R${r.rallyNumber}: unordered touches`);
             break;
+          }
+        }
+        for (const t of r.touches) {
+          if (
+            t.skill === "attack" &&
+            t.attackZone &&
+            Array.isArray(t.lineupAtTouch) &&
+            t.lineupAtTouch.length === 6
+          ) {
+            const idx = t.lineupAtTouch.indexOf(t.playerId);
+            const isFrontZone = ["2", "3", "4"].includes(t.attackZone);
+            const isBackZone = ["1", "5", "6", "pipe"].includes(t.attackZone.toLowerCase());
+            if (idx >= 0) {
+              const isFrontRow = idx === 1 || idx === 2 || idx === 3;
+              if (isFrontZone && !isFrontRow) {
+                sErrors.push(
+                  `Set ${s.setNumber} R${r.rallyNumber}: back-row player ${t.playerId} tagged with front-row attackZone ${t.attackZone}`
+                );
+              } else if (isBackZone && isFrontRow) {
+                sErrors.push(
+                  `Set ${s.setNumber} R${r.rallyNumber}: front-row player ${t.playerId} tagged with back-row attackZone ${t.attackZone}`
+                );
+              }
+            }
           }
         }
       }
@@ -141,6 +173,7 @@ export function validateRallyMatch(match: RallyMatchRecord): RallyMatchValidatio
       if (r.winner === "home") countedHome += 1;
       else if (r.winner === "away") countedAway += 1;
       else sErrors.push(`Set ${s.setNumber} R${r.rallyNumber}: invalid winner`);
+      prevWinner = r.winner;
     }
 
     const scoreMatches =

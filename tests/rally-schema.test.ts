@@ -101,3 +101,23 @@ test("rejects duplicate rallyNumber and incomplete score mismatch", () => {
   assert.equal(metrics.home.sideOutPct, null);
   assert.equal(metrics.home.breakPointPct, null);
 });
+
+test("flags serving sequence mismatch and front/back-row attackZone conflict", () => {
+  const m = sampleMatch();
+  // Force rally 3 server to wrong team (winner of R1 was home)
+  m.sets[0].rallies[2].servingTeam = "away";
+  // Tag back-row player h1 (index 0) with front-row attackZone "4"
+  m.sets[0].rallies[0].touches.push({
+    order: 3,
+    team: "home",
+    playerId: "h1",
+    skill: "attack",
+    quality: "#",
+    attackZone: "4",
+    lineupAtTouch: ["h1", "h2", "h3", "h4", "h5", "h6"],
+  });
+  const v = validateRallyMatch(m);
+  assert.equal(v.allSetsComplete, false);
+  assert.ok(v.sets[0].errors.some((e) => e.includes("serving sequence mismatch")));
+  assert.ok(v.sets[0].errors.some((e) => e.includes("back-row player h1")));
+});
