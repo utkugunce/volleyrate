@@ -1,5 +1,10 @@
 import { isCompleteMatch } from "./season";
 import { FormatType, MatchData, PlayerRawStats } from "./types";
+import {
+  isVBLineupMatch,
+  VBLineupNormalizedMatch,
+  vblineupToSourceMatchRecord,
+} from "./vblineup-adapter";
 
 export type DataSourceType =
   | "volleystation_format_a"
@@ -25,6 +30,9 @@ export interface SourceMatchRecord {
   week?: number;
   match: MatchData;
   isComplete: boolean;
+  /** Explicitly false when required per-skill fields (errors, serve attempts, setting) are absent. */
+  ratingReady?: boolean;
+  vblineupNormalized?: VBLineupNormalizedMatch;
   discrepancies: string[];
   importedAt: string;
 }
@@ -396,6 +404,10 @@ export function importMatchesFromJson(
   const records: SourceMatchRecord[] = [];
   items.forEach((raw, idx) => {
     if (!raw || typeof raw !== "object") return;
+    if (isVBLineupMatch(raw)) {
+      records.push(vblineupToSourceMatchRecord(raw));
+      return;
+    }
     const obj = raw as Record<string, unknown>;
     const match = (
       obj.match && typeof obj.match === "object" ? obj.match : obj
