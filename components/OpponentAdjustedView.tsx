@@ -20,7 +20,7 @@ function deltaBadge(val: number | null): string {
 
 function fmtDelta(val: number | null): string {
   if (val === null) return "—";
-  return `${val > 0 ? "+" : ""}${val.toFixed(1)}%`;
+  return `${val > 0 ? "+" : ""}${val.toFixed(1)} pp`;
 }
 
 export function OpponentAdjustedView({ report }: OpponentAdjustedViewProps) {
@@ -47,12 +47,13 @@ export function OpponentAdjustedView({ report }: OpponentAdjustedViewProps) {
         <div>
           <h2 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
             <Scale className="w-4 h-4 text-emerald-400" />
-            Rakibe Göre Düzeltilmiş Performans (Nedensel / Sızıntısız)
+            Rakibe Göre Düzeltilmiş Performans (Kronolojik / Sızıntısız)
           </h2>
           <p className="text-[11px] text-zinc-400 mt-0.5">
             Yalnızca maç tarihinden önceki (<code className="font-mono">match_date &lt; d</code>)
-            rakip güç tahminleriyle beklenen vs gerçekleşen farkı. Resmi v2 /
-            Setter v1 puanlarını <strong>değiştirmez</strong>.
+            rakip güç tahminleriyle beklenen vs gerçekleşen farkı (<strong>yüzde puanı, pp</strong>).
+            Bu katman kronolojik rakip düzeltmesidir, nedensel etki kanıtı değildir.
+            Resmi v2 / Setter v1 puanlarını <strong>değiştirmez</strong>.
           </p>
         </div>
         <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-zinc-900 text-zinc-300 border border-zinc-800">
@@ -174,9 +175,9 @@ export function OpponentAdjustedView({ report }: OpponentAdjustedViewProps) {
                 <th className="text-right px-2 py-2">M</th>
                 <th className="text-right px-2 py-2">Hüc% (Gerç.)</th>
                 <th className="text-right px-2 py-2">Bekl.</th>
-                <th className="text-right px-2 py-2">Düz. Δ</th>
-                <th className="text-right px-2 py-2">Manş Δ (Ace Proxy)</th>
-                <th className="text-right px-2 py-2">Son 5 Δ</th>
+                <th className="text-right px-2 py-2">Düz. Δ (pp)</th>
+                <th className="text-right px-2 py-2">Manş Δ (pp, Proxy)</th>
+                <th className="text-right px-2 py-2">Son 5 Δ (pp)</th>
                 <th className="text-right px-2 py-2">Fikstür Zorl.</th>
                 <th className="text-right px-2 py-2">Yüzdelik</th>
               </tr>
@@ -228,9 +229,9 @@ export function OpponentAdjustedView({ report }: OpponentAdjustedViewProps) {
                 <th className="text-center px-2 py-2">Poz.</th>
                 <th className="text-right px-2 py-2">M</th>
                 <th className="text-right px-2 py-2">Hüc Den.</th>
-                <th className="text-right px-2 py-2">Hüc Δ (±SE)</th>
+                <th className="text-right px-2 py-2">Hüc Δ (pp ±SE)</th>
                 <th className="text-right px-2 py-2">Manş Den.</th>
-                <th className="text-right px-2 py-2">Manş Δ (Proxy)</th>
+                <th className="text-right px-2 py-2">Manş Δ (pp, Proxy)</th>
                 <th className="text-right px-2 py-2">Rakip Ace/S</th>
               </tr>
             </thead>

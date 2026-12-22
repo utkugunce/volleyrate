@@ -794,6 +794,7 @@ export function buildOpponentAdjustedReport(
       recOppAdjustedMaePct: recHoldoutN > 0 ? round2(recAbsAdj / recHoldoutN) : null,
     },
     limitations: [
+      "Farklar yüzde puanı (pp) cinsindendir; bu yöntem kronolojik rakip düzeltmesidir, nedensel etki kanıtı değildir.",
       "Rakip servis zorluğu yalnızca Ace/Set vekili (proxy) ile ölçülür; gerçek servis hızı/türü mevcut değildir.",
       "İlk haftalardaki maçlarda rakip geçmiş verisi az olduğu için tahminler lig ortalamasına doğru güçlü daraltılır (k=4 maç).",
       "Bu katman tamamen açıklayıcı/tanısal analiz içindir; resmi v2 ve Setter v1 puanlarını ve MVP sıralamasını değiştirmez.",
