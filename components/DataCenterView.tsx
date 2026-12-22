@@ -342,10 +342,57 @@ export function DataCenterView({
       {/* Private Cross-Device Cloud Sync (Owner-only) */}
       <CloudSyncCard
         onApplyCloudBundle={async (rawBundleText) => {
-          const file = new File([rawBundleText], "volleyrate-bundle.json", {
-            type: "application/json",
+          const plan = classifyAndPlanImportFiles({
+            inputs: [{ fileName: "volleyrate-bundle.json", rawText: rawBundleText }],
+            currentMatches: rawMatches,
+            currentBaselineV2: baseline.calibrated ? baseline : null,
+            currentSetterEnrichment: setterEnrichment ?? null,
+            currentSetterBaseline: setterBaseline ?? null,
           });
-          await stageFiles([file]);
+          if (!plan.hasValidData) {
+            throw new Error("Bulut paketinde geçerli VolleyRate verisi bulunamadı.");
+          }
+          // Reject conflicting frozen baselines automatically (preserve existing frozen baselines)
+          const baselineConflict = Boolean(
+            (plan.baselineV2Change &&
+              !plan.baselineV2Change.isSameAsCurrent &&
+              plan.baselineV2Change.requiresConfirmation) ||
+              (plan.setterBaselineChange &&
+                !plan.setterBaselineChange.isSameAsCurrent &&
+                plan.setterBaselineChange.requiresConfirmation)
+          );
+          if (baselineConflict) {
+            throw new Error(
+              "Dondurulmuş baseline çakışması nedeniyle otomatik içe aktarım reddedildi (mevcut baseline korundu)."
+            );
+          }
+          const meta: DataCenterMeta = {
+            lastUpdatedAt: new Date().toISOString(),
+            lastImportSource: "Özel Bulut Senkronizasyonu",
+            lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
+            lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
+          };
+          if (plan.matchesMerge) {
+            await onCommitMatches(plan.matchesMerge.merged, meta);
+          }
+          if (plan.setterMerge && onCommitSetterEnrichment) {
+            await onCommitSetterEnrichment(plan.setterMerge.merged);
+          }
+          if (
+            plan.baselineV2Change &&
+            !plan.baselineV2Change.isSameAsCurrent &&
+            !plan.baselineV2Change.requiresConfirmation
+          ) {
+            await onCommitBaseline(plan.baselineV2Change.next);
+          }
+          if (
+            plan.setterBaselineChange &&
+            !plan.setterBaselineChange.isSameAsCurrent &&
+            !plan.setterBaselineChange.requiresConfirmation &&
+            onCommitSetterBaseline
+          ) {
+            await onCommitSetterBaseline(plan.setterBaselineChange.next);
+          }
         }}
       />
 

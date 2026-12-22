@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Cloud, LogIn, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
 import {
   CloudAuthSession,
@@ -26,30 +26,59 @@ export function CloudSyncCard({ onApplyCloudBundle }: CloudSyncCardProps) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const syncingRef = useRef(false);
 
-  const runSync = async (active: CloudAuthSession, force = false) => {
-    const fresh = await refreshCloudSession(active);
-    setSession(fresh);
-    const manifest = await fetchCloudManifest(fresh.accessToken);
-    const lastSha =
-      typeof window !== "undefined"
-        ? window.localStorage.getItem(STORAGE_CLOUD_LAST_SHA_KEY)
-        : null;
-    if (!force && lastSha === manifest.sha256) {
-      setStatus(`Bulut güncel (${manifest.matchCount} maç · SHA doğrulandı).`);
-      return;
-    }
-    const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
-    await onApplyCloudBundle(rawText, manifest.matchCount);
+  const runSync = useCallback(async (active: CloudAuthSession, force = false) => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
     try {
-      window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, manifest.sha256);
-    } catch {
-      // ignore
+      const fresh = await refreshCloudSession(active);
+      setSession(fresh);
+      const manifest = await fetchCloudManifest(fresh.accessToken);
+      const lastSha =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem(STORAGE_CLOUD_LAST_SHA_KEY)
+          : null;
+      if (!force && lastSha === manifest.sha256) {
+        setStatus(`Bulut güncel (${manifest.matchCount} maç · SHA doğrulandı).`);
+        return;
+      }
+      const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
+      await onApplyCloudBundle(rawText, manifest.matchCount);
+      try {
+        window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, manifest.sha256);
+      } catch {
+        // ignore
+      }
+      setStatus(
+        `Bulut otomatik eşitlendi: ${manifest.matchCount} maç (SHA-256 doğrulandı).`
+      );
+    } finally {
+      syncingRef.current = false;
     }
-    setStatus(
-      `Bulut eşitlendi: ${manifest.matchCount} maç (SHA-256 doğrulandı).`
-    );
-  };
+  }, [onApplyCloudBundle]);
+
+  // Zero-click auto-sync on startup (existing session) and window focus
+  useEffect(() => {
+    if (!session) return;
+    void runSync(session, false).catch((error) => {
+      setErr(error instanceof Error ? error.message : "Otomatik eşitleme hatası.");
+    });
+    const onFocus = () => {
+      void runSync(session, false).catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void runSync(session, false).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [session?.userId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

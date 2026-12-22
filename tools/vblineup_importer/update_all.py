@@ -477,6 +477,26 @@ def run_update(
         )
         bundle_hash = compute_file_sha256(bundle_path)
 
+        # 3b. Optional private cloud publish (does NOT acquire .updater.lock recursively)
+        cloud_sync_result: dict = {"ok": True, "skipped": True, "reason": "offline"}
+        if not no_network:
+            try:
+                import cloud_sync  # noqa: E402
+                cloud_sync_result = cloud_sync.publish_from_updater(root)
+                if not cloud_sync_result.get("ok"):
+                    msg = f"Bulut yükleme hatası (yerel paket korundu, sonraki güncellemede tekrar denenecek): {cloud_sync_result.get('error')}"
+                    _append_log(log_path, f"WARN: {msg}")
+                    if not background:
+                        print(f"UYARI: {msg}", file=sys.stderr)
+                    partial_errors.append(msg)
+                elif not cloud_sync_result.get("skipped"):
+                    _append_log(log_path, f"CLOUD OK: uploaded sha256={cloud_sync_result.get('manifest', {}).get('sha256', '')[:12]}")
+            except Exception as exc:
+                msg = f"Bulut yükleme hatası (yerel paket korundu, sonraki güncellemede tekrar denenecek): {exc}"
+                _append_log(log_path, f"WARN: {msg}")
+                partial_errors.append(msg)
+                cloud_sync_result = {"ok": False, "skipped": False, "error": str(exc)}
+
         result = {
             "skippedOverlap": False,
             "lastRunAt": datetime.now(timezone.utc).isoformat(),
@@ -497,6 +517,7 @@ def run_update(
             "setterBaselineVersion": summary_info["setterBaselineVersion"],
             "bundlePath": str(bundle_path),
             "bundleHash": bundle_hash,
+            "cloudSync": cloud_sync_result,
             "partialErrors": partial_errors,
         }
 

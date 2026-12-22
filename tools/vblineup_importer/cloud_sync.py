@@ -163,8 +163,25 @@ def compute_sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def build_manifest(sha256: str, size_bytes: int, match_count: int) -> dict:
-    return {
+VOLATILE_KEYS = {"generatedAt", "generated_at"}
+
+
+def strip_volatile_fields(obj):
+    if isinstance(obj, dict):
+        return {k: strip_volatile_fields(v) for k, v in obj.items() if k not in VOLATILE_KEYS}
+    if isinstance(obj, list):
+        return [strip_volatile_fields(v) for v in obj]
+    return obj
+
+
+def compute_semantic_sha256(bundle_obj: dict) -> str:
+    normalized = strip_volatile_fields(bundle_obj)
+    canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def build_manifest(sha256: str, size_bytes: int, match_count: int, semantic_sha256: str | None = None) -> dict:
+    m = {
         "format": MANIFEST_FORMAT,
         "schemaVersion": 1,
         "sha256": sha256,
@@ -173,6 +190,9 @@ def build_manifest(sha256: str, size_bytes: int, match_count: int) -> dict:
         "matchCount": match_count,
         "publishedAt": datetime.now(timezone.utc).isoformat(),
     }
+    if semantic_sha256:
+        m["semanticSha256"] = semantic_sha256
+    return m
 
 
 def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = False) -> dict:
@@ -194,6 +214,7 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
             raise ValueError(f"Refusing to upload bundle containing personal key: {forbidden}")
 
     sha = compute_sha256_bytes(bundle_bytes)
+    semantic_sha = compute_semantic_sha256(bundle_obj)
     match_count = len(bundle_obj.get("matches", []))
 
     auth_hdr = {
@@ -201,7 +222,7 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
         "Authorization": f"Bearer {access_token}",
     }
 
-    # Check existing latest.json to skip redundant uploads
+    # Check existing latest.json to skip redundant uploads (ignore volatile generatedAt)
     if not force:
         try:
             existing = _http_json(
@@ -210,7 +231,10 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
             )
             if existing.get("sha256") == sha:
                 print(f"SKIP: Cloud already up to date (sha256={sha[:12]}…, {match_count} matches).")
-                return {"uploaded": False, "sha256": sha, "matchCount": match_count}
+                return {"uploaded": False, "sha256": sha, "semanticSha256": semantic_sha, "matchCount": match_count}
+            if existing.get("semanticSha256") == semantic_sha:
+                print(f"SKIP: Cloud semantically unchanged (semanticSha256={semantic_sha[:12]}…, {match_count} matches).")
+                return {"uploaded": False, "sha256": sha, "semanticSha256": semantic_sha, "matchCount": match_count}
         except RuntimeError as e:
             if not (str(e).startswith("HTTP 400") or str(e).startswith("HTTP 404")):
                 raise
@@ -239,7 +263,7 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
         raise RuntimeError("Uploaded bundle verification failed (SHA-256 mismatch); latest.json NOT updated.")
 
     # 3. Upsert latest.json manifest
-    manifest = build_manifest(sha, len(bundle_bytes), match_count)
+    manifest = build_manifest(sha, len(bundle_bytes), match_count, semantic_sha256=semantic_sha)
     manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
     manifest_url = f"{SUPABASE_URL}/storage/v1/object/{CLOUD_BUCKET}/latest.json"
     m_req = Request(
@@ -255,6 +279,20 @@ def upload_bundle_if_changed(data_dir: Path, access_token: str, force: bool = Fa
         f"UPLOAD OK: bundles/{sha}.json ({len(bundle_bytes)} bytes, {match_count} matches) -> latest.json updated."
     )
     return {"uploaded": True, "manifest": manifest}
+
+
+def publish_from_updater(data_dir: Path, force: bool = False) -> dict:
+    """Publish bundle from inside update_all.py WITHOUT acquiring .updater.lock recursively."""
+    root = data_dir.expanduser().resolve()
+    session_path = root / SESSION_FILENAME
+    if not session_path.exists():
+        return {"ok": True, "skipped": True, "reason": "no_session"}
+    try:
+        token = refresh_access_token(session_path)
+        res = upload_bundle_if_changed(root, token, force=force)
+        return {"ok": True, "skipped": not res.get("uploaded", False), **res}
+    except Exception as exc:
+        return {"ok": False, "skipped": False, "error": str(exc)}
 
 
 def main() -> None:
