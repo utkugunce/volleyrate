@@ -165,16 +165,22 @@ test("team-v1: missing technical metrics renormalize symmetrically without fabri
   assert.ok(Math.abs(home.technicalComponent + away.technicalComponent) < 1e-12);
 });
 
-test("team-v1: deterministic mapping and season summary aggregation", () => {
+test("team-v1: symmetric mapping, equal win/loss deviations, and season summary", () => {
   assert.equal(mapCompositeToTeamRating(0), 6);
-  assert.equal(mapCompositeToTeamRating(1), 10);
-  assert.equal(mapCompositeToTeamRating(-1), 1);
+  assert.equal(mapCompositeToTeamRating(1), 9.5);
+  assert.equal(mapCompositeToTeamRating(-1), 2.5);
 
   const matches = [
     mkMatch("m1", "2026-10-05", 1, "Alpha", "Beta", 3, 0, 35, 15),
     mkMatch("m2", "2026-10-12", 2, "Beta", "Alpha", 0, 3, 18, 34),
   ];
   const ratings = computeAllTeamRatingsV1(matches);
+  // Equal win/loss deviations around neutral 6.0
+  const a1 = ratings.find((r) => r.matchId === "m1" && r.team === "Alpha")!;
+  const b1 = ratings.find((r) => r.matchId === "m1" && r.team === "Beta")!;
+  assert.ok(Math.abs(a1.exactRating + b1.exactRating - 12) < 1e-12);
+  assert.ok(Math.abs((a1.exactRating - 6) - (6 - b1.exactRating)) < 1e-12);
+
   const summaries = buildTeamRatingSeasonSummaries(ratings);
   const alpha = summaries.find((s) => s.team === "Alpha")!;
   assert.equal(alpha.matches, 2);

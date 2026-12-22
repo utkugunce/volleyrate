@@ -123,9 +123,20 @@ function expectedProb(ownElo: number, oppElo: number): number {
   return 1 / (1 + Math.pow(10, (oppElo - ownElo) / 400));
 }
 
-export function mapCompositeToTeamRating(S: number): number {
+/** Retained for comparison only (prior asymmetric pilot mapping). */
+export function mapCompositeToTeamRatingAsymmetric(S: number): number {
   const raw = S >= 0 ? 6 + 4 * S : 6 + 5 * S;
   return clamp(raw, 1, 10);
+}
+
+/**
+ * Approved symmetric presentation-scale mapping:
+ * rating = clamp(6 + 3.5 * S, 1, 10)
+ * Because S is bounded to [-1, 1], the theoretical attainable range is [2.5, 9.5],
+ * centered symmetrically at 6.0 so winner gain equals loser drop (home + away === 12.0).
+ */
+export function mapCompositeToTeamRating(S: number): number {
+  return clamp(6 + 3.5 * S, 1, 10);
 }
 
 export function extractTeamTechSnapshot(
