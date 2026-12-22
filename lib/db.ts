@@ -18,6 +18,18 @@ const META_SETTER_ENRICHMENT_KEY = "vblineup_setter_enrichment_v1";
 const META_SETTER_BASELINE_KEY = "vblineup_setter_baseline_v1";
 const META_LIBERO_ENRICHMENT_KEY = "vblineup_libero_enrichment_v1";
 const META_LIBERO_BASELINE_KEY = "vblineup_libero_baseline_v1";
+const META_CLOUD_SNAPSHOT_KEY = "vblineup_cloud_snapshot_v1";
+
+export interface CloudSnapshotRecord {
+  sha256: string;
+  savedAt: string;
+  matches: VBLineupMatchRaw[];
+  baseline: VBLineupBaseline | null;
+  setterEnrichment: unknown | null;
+  setterBaseline: unknown | null;
+  liberoEnrichment: unknown | null;
+  liberoBaseline: unknown | null;
+}
 
 export interface WatchlistItem {
   playerKey: string;
@@ -476,5 +488,65 @@ export async function dbSaveLiberoBaseline<T = unknown>(
     db.close();
   } catch {
     // Ignore IDB errors
+  }
+}
+
+export async function dbLoadCloudSnapshot(): Promise<CloudSnapshotRecord | null> {
+  if (!isIndexedDBAvailable()) return null;
+  const db = await openDB();
+  try {
+    const saved = await getMeta<CloudSnapshotRecord>(db, META_CLOUD_SNAPSHOT_KEY);
+    return saved && typeof saved === "object" && Array.isArray(saved.matches)
+      ? saved
+      : null;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Persists the entire validated cloud snapshot (all 6 datasets + SHA) inside a
+ * single IndexedDB readwrite transaction. Rejects on error or abort so callers
+ * never update UI state or mark a failed write as synchronized.
+ */
+export async function dbSaveCloudSnapshotAtomic(
+  snapshot: CloudSnapshotRecord
+): Promise<void> {
+  if (!isIndexedDBAvailable()) {
+    throw new Error("IndexedDB unavailable.");
+  }
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_META, "readwrite");
+      const store = tx.objectStore(STORE_META);
+      store.put({ key: META_CLOUD_SNAPSHOT_KEY, value: snapshot });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed."));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted."));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Removes ONLY the separate cloud snapshot in one IndexedDB transaction.
+ * Local/manual matches, baselines, watchlist, overrides and notes stay intact.
+ */
+export async function dbClearCloudSnapshotAtomic(): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_META, "readwrite");
+      const store = tx.objectStore(STORE_META);
+      store.delete(META_CLOUD_SNAPSHOT_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed."));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted."));
+    });
+  } finally {
+    db.close();
   }
 }

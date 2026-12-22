@@ -27,11 +27,14 @@ import {
 } from "lucide-react";
 import {
   DataCenterMeta,
+  dbClearCloudSnapshotAtomic,
+  dbLoadCloudSnapshot,
   dbLoadDataCenterMeta,
   dbLoadLiberoBaseline,
   dbLoadLiberoEnrichment,
   dbLoadPlayerOverrides,
   dbLoadSetterBaseline,
+  dbSaveCloudSnapshotAtomic,
   dbLoadSetterEnrichment,
   dbLoadVBLineupBaseline,
   dbLoadVBLineupDataset,
@@ -578,8 +581,10 @@ export function VBLineupV2Panel() {
   const liberoBaseRef = useRef<NextGenBaseline | null>(null);
   liberoBaseRef.current = liberoBaseline;
   const cloudSyncInFlightRef = useRef(false);
+  const cloudEpochRef = useRef(0);
 
-  const applyCloudBundleText = useCallback(async (rawText: string) => {
+  const applyCloudBundleText = useCallback(async (rawText: string, sha256?: string) => {
+    const startEpoch = cloudEpochRef.current;
     const plan = classifyAndPlanImportFiles({
       inputs: [{ fileName: "volleyrate-bundle.json", rawText }],
       currentMatches: rawMatchesRef.current,
@@ -615,6 +620,9 @@ export function VBLineupV2Panel() {
       );
     }
 
+    // Abort if user signed out while downloading/validating
+    if (startEpoch !== cloudEpochRef.current) return;
+
     const meta: DataCenterMeta = {
       lastUpdatedAt: new Date().toISOString(),
       lastImportSource: "Özel Bulut Senkronizasyonu",
@@ -622,38 +630,32 @@ export function VBLineupV2Panel() {
       lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
     };
 
-    // Transaction-like persistence: persist all six datasets first, update UI state after
-    const writes: Promise<unknown>[] = [];
-    if (plan.matchesMerge) {
-      writes.push(dbSaveVBLineupDataset(plan.matchesMerge.merged));
-      writes.push(dbSaveDataCenterMeta(meta));
-    }
-    if (plan.setterMerge) {
-      writes.push(dbSaveSetterEnrichment(plan.setterMerge.merged));
-    }
-    if (plan.liberoEnrichmentToSave) {
-      writes.push(dbSaveLiberoEnrichment(plan.liberoEnrichmentToSave));
-    }
-    if (plan.liberoBaselineToSave && !liberoBaseRef.current) {
-      writes.push(dbSaveLiberoBaseline(plan.liberoBaselineToSave));
-    }
-    if (
-      plan.baselineV2Change &&
-      !plan.baselineV2Change.isSameAsCurrent &&
-      !plan.baselineV2Change.requiresConfirmation
-    ) {
-      writes.push(dbSaveVBLineupBaseline(plan.baselineV2Change.next));
-    }
-    if (
-      plan.setterBaselineChange &&
-      !plan.setterBaselineChange.isSameAsCurrent &&
-      !plan.setterBaselineChange.requiresConfirmation
-    ) {
-      writes.push(dbSaveSetterBaseline(plan.setterBaselineChange.next));
-    }
-    await Promise.all(writes);
+    // Single REAL IndexedDB transaction persisting all 6 cloud datasets + SHA separately
+    // from local/manual data so logout never destroys local/manual records.
+    await dbSaveCloudSnapshotAtomic({
+      sha256: sha256 ?? "",
+      savedAt: meta.lastUpdatedAt ?? new Date().toISOString(),
+      matches: plan.matchesMerge?.merged ?? [],
+      baseline:
+        plan.baselineV2Change && !plan.baselineV2Change.requiresConfirmation
+          ? plan.baselineV2Change.next
+          : null,
+      setterEnrichment: plan.setterMerge?.merged ?? null,
+      setterBaseline:
+        plan.setterBaselineChange && !plan.setterBaselineChange.requiresConfirmation
+          ? plan.setterBaselineChange.next
+          : null,
+      liberoEnrichment: plan.liberoEnrichmentToSave ?? null,
+      liberoBaseline:
+        plan.liberoBaselineToSave && !liberoBaselineConflict
+          ? plan.liberoBaselineToSave
+          : null,
+    });
 
-    // Commit UI state only after all IndexedDB writes succeed
+    // Abort UI update if user signed out during transaction
+    if (startEpoch !== cloudEpochRef.current) return;
+
+    // Commit UI state ONLY after the atomic transaction completed
     const wasEmpty = rawMatchesRef.current.length === 0;
     if (plan.matchesMerge) {
       setRawMatches(plan.matchesMerge.merged);
@@ -692,17 +694,18 @@ export function VBLineupV2Panel() {
   }, []);
 
   const handleClearCloudCache = useCallback(async () => {
+    // Invalidate any in-flight sync so it cannot repopulate cache after logout
+    cloudEpochRef.current += 1;
     try {
-      const isCloudOrigin =
-        typeof window !== "undefined" &&
-        window.localStorage.getItem(STORAGE_CLOUD_ORIGIN_KEY) === "true";
-      if (!isCloudOrigin) return; // Never destroy manual/local data
-      await dbSaveVBLineupDataset([]);
-      setRawMatches([]);
-      setSetterEnrichment(null);
-      setLiberoEnrichment(null);
-      window.localStorage.removeItem(STORAGE_CLOUD_LAST_SHA_KEY);
-      window.localStorage.removeItem(STORAGE_CLOUD_ORIGIN_KEY);
+      // Delete ONLY the separate cloud snapshot (all 6 datasets + SHA).
+      // Local/manual matches, baselines, watchlist, overrides and notes remain intact.
+      await dbClearCloudSnapshotAtomic();
+      const restored = await dbLoadCloudSnapshot();
+      if (!restored) {
+        // Reload local/manual datasets only? Keep UI safe by removing cloud SHA/origin markers.
+        window.localStorage.removeItem(STORAGE_CLOUD_LAST_SHA_KEY);
+        window.localStorage.removeItem(STORAGE_CLOUD_ORIGIN_KEY);
+      }
     } catch {
       // ignore
     }
@@ -729,8 +732,8 @@ export function VBLineupV2Panel() {
         });
         if (shouldSkip) return;
         const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
-        await applyCloudBundleText(rawText);
-        // Mark SHA applied ONLY after all six persisted datasets succeed
+        await applyCloudBundleText(rawText, manifest.sha256);
+        // Mark SHA applied ONLY after the atomic IndexedDB transaction succeeded
         window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, manifest.sha256);
       } catch {
         // Retain last good local data on offline/auth/validation failure
