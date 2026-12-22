@@ -56,3 +56,49 @@ export function getFmPosClasses(pos: Position): string {
       return "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/35";
   }
 }
+
+export type MatchTableSortKey = "rating" | "points" | "jersey";
+export type SortDirection = "asc" | "desc";
+
+export interface MatchSortableEntry {
+  jerseyNumber: number | null | undefined;
+  points: number | null | undefined;
+  exactRating: number;
+}
+
+/**
+ * Numeric jersey number comparator where missing/invalid/<=0 numbers ALWAYS
+ * sort last regardless of ascending or descending direction.
+ */
+export function compareJerseyNumbers(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  dir: SortDirection
+): number {
+  const aValid = typeof a === "number" && Number.isFinite(a) && a > 0;
+  const bValid = typeof b === "number" && Number.isFinite(b) && b > 0;
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return dir === "asc" ? a - b : b - a;
+}
+
+export function sortMatchEntries<T extends MatchSortableEntry>(
+  entries: T[],
+  key: MatchTableSortKey,
+  dir: SortDirection
+): T[] {
+  return [...entries].sort((a, b) => {
+    if (key === "jersey") {
+      const cmp = compareJerseyNumbers(a.jerseyNumber, b.jerseyNumber, dir);
+      if (cmp !== 0) return cmp;
+      return b.exactRating - a.exactRating;
+    }
+    if (key === "points") {
+      const diff = (a.points ?? 0) - (b.points ?? 0);
+      return dir === "asc" ? diff : -diff;
+    }
+    const diff = a.exactRating - b.exactRating;
+    return dir === "asc" ? diff : -diff;
+  });
+}

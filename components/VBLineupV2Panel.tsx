@@ -53,6 +53,9 @@ import {
   getClubMonogram,
   getFmPosClasses,
   getFmRatingBadgeClasses,
+  MatchTableSortKey,
+  SortDirection,
+  sortMatchEntries,
 } from "@/lib/ui-helpers";
 import {
   normalizeVBLineupMatch,
@@ -76,7 +79,6 @@ type NavTab =
   | "reports"
   | "settings";
 type SeasonViewMode = "table" | "dream";
-type MatchSortKey = "rating" | "points";
 type ThemeMode = "dark" | "light";
 type DensityMode = "compact" | "comfortable";
 
@@ -133,7 +135,8 @@ export function VBLineupV2Panel() {
   const [leagueFilter, setLeagueFilter] = useState<string>("ALL");
   const [weekFilter, setWeekFilter] = useState<"ALL" | number>("ALL");
   const [selectedMatchId, setSelectedMatchId] = useState<string>("");
-  const [matchSortKey, setMatchSortKey] = useState<MatchSortKey>("rating");
+  const [matchSortKey, setMatchSortKey] = useState<MatchTableSortKey>("rating");
+  const [matchSortDir, setMatchSortDir] = useState<SortDirection>("desc");
   const [drawerSel, setDrawerSel] = useState<DrawerSelection | null>(null);
   const [selectedProfileKey, setSelectedProfileKey] = useState<string | null>(
     null
@@ -656,6 +659,15 @@ export function VBLineupV2Panel() {
     </div>
   );
 
+  const toggleMatchSort = (key: MatchTableSortKey) => {
+    if (matchSortKey === key) {
+      setMatchSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setMatchSortKey(key);
+      setMatchSortDir(key === "jersey" ? "asc" : "desc");
+    }
+  };
+
   const renderCompactTeamTable = (
     title: string,
     setsWon: number,
@@ -663,14 +675,21 @@ export function VBLineupV2Panel() {
     matchTitle: string,
     matchDate: string
   ) => {
-    const active = entries
-      .filter((e) => e.rated.isActive)
-      .sort((a, b) => {
-        if (matchSortKey === "points") {
-          return (b.raw.points ?? 0) - (a.raw.points ?? 0);
-        }
-        return b.rated.exactRating - a.rated.exactRating;
-      });
+    const active = sortMatchEntries(
+      entries
+        .filter((e) => e.rated.isActive)
+        .map((e) => ({
+          ...e,
+          jerseyNumber: e.raw.jerseyNumber,
+          points: e.raw.points,
+          exactRating: e.rated.exactRating,
+        })),
+      matchSortKey,
+      matchSortDir
+    );
+
+    const sortArrow = (key: MatchTableSortKey) =>
+      matchSortKey === key ? (matchSortDir === "asc" ? " ↑" : " ↓") : "";
 
     return (
       <section className="vr-panel rounded-xl overflow-hidden min-w-0">
@@ -697,13 +716,47 @@ export function VBLineupV2Panel() {
           <table className="w-full text-left border-collapse">
             <thead className="vr-sticky-th">
               <tr className="text-[9px] uppercase tracking-wider vr-text-subtle">
-                <th className="py-1.5 pl-3 pr-1.5">Oyuncu</th>
+                <th className="py-1.5 pl-2.5 pr-1 w-9 text-center">
+                  <button
+                    type="button"
+                    onClick={() => toggleMatchSort("jersey")}
+                    aria-label="Forma numarasına göre sırala"
+                    className={`cursor-pointer hover:text-blue-500 font-bold uppercase ${
+                      matchSortKey === "jersey" ? "text-blue-500" : ""
+                    }`}
+                  >
+                    #{sortArrow("jersey")}
+                  </button>
+                </th>
+                <th className="py-1.5 px-1.5">Oyuncu</th>
                 <th className="py-1.5 px-1 text-center">Poz.</th>
-                <th className="py-1.5 px-1 text-right">Sayı</th>
+                <th className="py-1.5 px-1 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleMatchSort("points")}
+                    aria-label="Sayıya göre sırala"
+                    className={`cursor-pointer hover:text-blue-500 font-bold uppercase ${
+                      matchSortKey === "points" ? "text-blue-500" : ""
+                    }`}
+                  >
+                    Sayı{sortArrow("points")}
+                  </button>
+                </th>
                 <th className="py-1.5 px-1 text-right hidden sm:table-cell">
                   B/A/D
                 </th>
-                <th className="py-1.5 pl-1 pr-3 text-right">Puan</th>
+                <th className="py-1.5 pl-1 pr-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleMatchSort("rating")}
+                    aria-label="Puana göre sırala"
+                    className={`cursor-pointer hover:text-blue-500 font-bold uppercase ${
+                      matchSortKey === "rating" ? "text-blue-500" : ""
+                    }`}
+                  >
+                    Puan{sortArrow("rating")}
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y vr-divider">
@@ -721,13 +774,15 @@ export function VBLineupV2Panel() {
                   }
                   className="cursor-pointer vr-row-hover transition-colors"
                 >
-                  <td className={`${rowPad} pl-3 pr-1.5`}>
+                  <td
+                    className={`${rowPad} pl-2.5 pr-1 text-center font-mono text-[10px] vr-text-muted tabular-nums`}
+                  >
+                    {typeof raw.jerseyNumber === "number" && raw.jerseyNumber > 0
+                      ? raw.jerseyNumber
+                      : "—"}
+                  </td>
+                  <td className={`${rowPad} px-1.5`}>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {rated.jerseyNumber > 0 && (
-                        <span className="text-[9px] font-mono vr-text-subtle w-4 text-right tabular-nums">
-                          {rated.jerseyNumber}
-                        </span>
-                      )}
                       <span className="text-[11px] font-semibold leading-tight">
                         {rated.name}
                       </span>
@@ -737,7 +792,7 @@ export function VBLineupV2Panel() {
                         </span>
                       )}
                     </div>
-                    <div className="text-[9px] font-mono vr-text-subtle pl-5 tabular-nums">
+                    <div className="text-[9px] font-mono vr-text-subtle tabular-nums">
                       {rated.setsPlayed ?? 0}s · %{Math.round(rated.coverage * 100)}
                     </div>
                   </td>
@@ -1172,13 +1227,21 @@ export function VBLineupV2Panel() {
             <div className="flex items-center gap-2 flex-wrap min-w-0 shrink-0">
               <button
                 type="button"
-                onClick={() =>
-                  setMatchSortKey((k) => (k === "rating" ? "points" : "rating"))
-                }
+                onClick={() => {
+                  const order: MatchTableSortKey[] = ["rating", "points", "jersey"];
+                  const next = order[(order.indexOf(matchSortKey) + 1) % order.length];
+                  setMatchSortKey(next);
+                  setMatchSortDir(next === "jersey" ? "asc" : "desc");
+                }}
                 className="vr-input inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer shrink-0"
               >
                 <ArrowUpDown className="w-3 h-3 text-blue-500" />
-                {matchSortKey === "rating" ? "Sıra: Puan" : "Sıra: Sayı"}
+                {matchSortKey === "rating"
+                  ? "Sıra: Puan"
+                  : matchSortKey === "points"
+                    ? "Sıra: Sayı"
+                    : "Sıra: Forma No"}
+                {matchSortDir === "asc" ? " ↑" : " ↓"}
               </button>
               {ratedActiveMatch.mvp && (
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-300 bg-emerald-500/12 border border-emerald-500/30 px-2.5 py-1 rounded-full max-w-full truncate">
