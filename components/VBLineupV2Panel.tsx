@@ -42,7 +42,10 @@ import {
   dbSaveWatchlist,
   WatchlistItem,
 } from "@/lib/db";
-import { VolleyRatePreferences } from "@/lib/data-center";
+import {
+  classifyAndPlanImportFiles,
+  VolleyRatePreferences,
+} from "@/lib/data-center";
 import {
   ratePlayerUnified,
   SetterEnrichmentFile,
@@ -166,6 +169,7 @@ export function VBLineupV2Panel() {
   const [density, setDensity] = useState<DensityMode>("compact");
   const [globalQuery, setGlobalQuery] = useState<string>("");
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -297,6 +301,106 @@ export function VBLineupV2Panel() {
       cancelled = true;
     };
   }, []);
+
+  // Opt-in one-shot loopback sync triggered by VolleyRate-Ac.bat (#sync=http://127.0.0.1:PORT&token=...)
+  useEffect(() => {
+    if (isBootstrapping || typeof window === "undefined") return;
+    const rawHash = window.location.hash || "";
+    if (!rawHash.startsWith("#sync=")) return;
+
+    const params = new URLSearchParams(rawHash.slice(1));
+    const syncUrl = params.get("sync") || "";
+    const token = params.get("token") || "";
+
+    // Immediately strip token from URL bar
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + window.location.search
+    );
+
+    if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(syncUrl) || !token) {
+      return;
+    }
+
+    let cancelled = false;
+    const runLoopbackSync = async () => {
+      try {
+        setSyncBanner("Yerel VolleyRate paketi senkronize ediliyor...");
+        const resp = await fetch(`${syncUrl}/bundle`, {
+          headers: { "X-VolleyRate-Token": token },
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const rawText = await resp.text();
+        if (cancelled) return;
+        const plan = classifyAndPlanImportFiles({
+          inputs: [{ fileName: "volleyrate-bundle.json", rawText }],
+          currentMatches: rawMatches,
+          currentBaselineV2: baseline.calibrated ? baseline : null,
+          currentSetterEnrichment: setterEnrichment,
+          currentSetterBaseline: setterBaseline,
+        });
+        if (!plan.hasValidData) {
+          setSyncBanner("Yerel senkronizasyon: geçerli paket bulunamadı.");
+          return;
+        }
+        const meta: DataCenterMeta = {
+          lastUpdatedAt: new Date().toISOString(),
+          lastImportSource: "Yerel Launcher Sync",
+          lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
+          lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
+        };
+        if (plan.matchesMerge) {
+          await Promise.all([
+            dbSaveVBLineupDataset(plan.matchesMerge.merged),
+            dbSaveDataCenterMeta(meta),
+          ]);
+          setRawMatches(plan.matchesMerge.merged);
+          setDcMeta(meta);
+          if (!selectedMatchId && plan.matchesMerge.merged.length > 0) {
+            setSelectedMatchId(plan.matchesMerge.merged[0].match_id);
+          }
+        }
+        if (plan.setterMerge) {
+          await dbSaveSetterEnrichment(plan.setterMerge.merged);
+          setSetterEnrichment(plan.setterMerge.merged);
+        }
+        // Only auto-apply baselines when none exists yet (never silently replace frozen baseline)
+        if (plan.baselineV2Change && !plan.baselineV2Change.requiresConfirmation && !plan.baselineV2Change.isSameAsCurrent) {
+          await dbSaveVBLineupBaseline(plan.baselineV2Change.next);
+          setBaseline(plan.baselineV2Change.next);
+        }
+        if (plan.setterBaselineChange && !plan.setterBaselineChange.requiresConfirmation && !plan.setterBaselineChange.isSameAsCurrent) {
+          await dbSaveSetterBaseline(plan.setterBaselineChange.next);
+          setSetterBaseline(plan.setterBaselineChange.next);
+        }
+        const added = plan.matchesMerge?.addedCount ?? 0;
+        const skipped = plan.matchesMerge?.skippedDuplicates ?? 0;
+        const baselineHeld =
+          plan.baselineV2Change?.requiresConfirmation ||
+          plan.setterBaselineChange?.requiresConfirmation
+            ? " · Farklı baseline korundu (Veri Merkezi'nden onaylayın)."
+            : "";
+        setSyncBanner(
+          `Yerel senkronizasyon tamamlandı: +${added} yeni maç, ${skipped} mevcut korundu${baselineHeld}`
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setSyncBanner(
+            `Yerel senkronizasyon başarısız: ${err instanceof Error ? err.message : "bağlantı hatası"}`
+          );
+        }
+      }
+    };
+    void runLoopbackSync();
+    return () => {
+      cancelled = true;
+    };
+    // Run once after initial IndexedDB bootstrap
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBootstrapping]);
 
   const rowPad = density === "compact" ? "py-1.5" : "py-2.5";
 
@@ -1878,6 +1982,22 @@ export function VBLineupV2Panel() {
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 pb-24 lg:pb-8 min-w-0">
+          {syncBanner && (
+            <div
+              role="status"
+              className="mb-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2 text-xs text-emerald-300 flex items-center justify-between gap-2"
+            >
+              <span>{syncBanner}</span>
+              <button
+                type="button"
+                onClick={() => setSyncBanner(null)}
+                className="text-emerald-200 hover:text-white cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {isBootstrapping ? (
             <div className="py-24 text-center text-xs vr-text-subtle font-mono">
               Yerel veri yükleniyor...
