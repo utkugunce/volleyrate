@@ -42,7 +42,16 @@ import {
   dbSaveWatchlist,
   WatchlistItem,
 } from "@/lib/db";
-import { VolleyRatePreferences } from "@/lib/data-center";
+import {
+  classifyAndPlanImportFiles,
+  VolleyRatePreferences,
+} from "@/lib/data-center";
+import {
+  isLoopbackOrigin,
+  LocalBundleStatusResponse,
+  LocalSyncUiState,
+  STORAGE_LAST_BUNDLE_HASH,
+} from "@/lib/local-sync";
 import {
   ratePlayerUnified,
   SetterEnrichmentFile,
@@ -166,6 +175,36 @@ export function VBLineupV2Panel() {
   const [density, setDensity] = useState<DensityMode>("compact");
   const [globalQuery, setGlobalQuery] = useState<string>("");
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
+  const [localSync, setLocalSync] = useState<LocalSyncUiState>({
+    isLocalOrigin: false,
+    status: "idle",
+    message: null,
+    lastSyncedAt: null,
+    lastRunAt: null,
+    pendingProfileRows: 0,
+    baselineHeld: false,
+    partialErrorCount: 0,
+  });
+  const syncInFlightRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
+  const rawMatchesRef = useRef<VBLineupMatchRaw[]>([]);
+  const baselineRef = useRef<VBLineupBaseline>(VBLINEUP_FALLBACK_BASELINE);
+  const setterEnrichRef = useRef<SetterEnrichmentFile | null>(null);
+  const setterBaseRef = useRef<SetterFrozenBaselineBundle | null>(null);
+
+  useEffect(() => {
+    rawMatchesRef.current = rawMatches;
+  }, [rawMatches]);
+  useEffect(() => {
+    baselineRef.current = baseline;
+  }, [baseline]);
+  useEffect(() => {
+    setterEnrichRef.current = setterEnrichment;
+  }, [setterEnrichment]);
+  useEffect(() => {
+    setterBaseRef.current = setterBaseline;
+  }, [setterBaseline]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -297,6 +336,223 @@ export function VBLineupV2Panel() {
       cancelled = true;
     };
   }, []);
+
+  // Same-origin zero-click local bundle sync (active ONLY on 127.0.0.1 / localhost).
+  // Never makes cross-origin calls or token bridges from GitHub Pages.
+  const runSameOriginSync = async (force = false) => {
+    if (!isLoopbackOrigin() || syncInFlightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastCheckAtRef.current < 15_000) return;
+    lastCheckAtRef.current = now;
+    syncInFlightRef.current = true;
+
+    try {
+      setLocalSync((prev) => ({
+        ...prev,
+        isLocalOrigin: true,
+        status: "checking",
+      }));
+      const statusResp = await fetch("/api/local-bundle/status", {
+        cache: "no-store",
+      });
+      if (!statusResp.ok) {
+        setLocalSync((prev) => ({
+          ...prev,
+          isLocalOrigin: true,
+          status: "offline",
+          message: "Yerel veri sunucusuna ulaşılamadı.",
+        }));
+        return;
+      }
+      const statusData = (await statusResp.json()) as LocalBundleStatusResponse;
+      if (!statusData.ok || !statusData.summary) {
+        setLocalSync((prev) => ({
+          ...prev,
+          isLocalOrigin: true,
+          status: "offline",
+          message: "volleyrate-bundle.json henüz hazır değil.",
+          lastRunAt: statusData.lastRun?.lastRunAt ?? null,
+          partialErrorCount: statusData.lastRun?.partialErrors?.length ?? 0,
+        }));
+        return;
+      }
+
+      const pendingProfileRows = statusData.summary.pendingProfileRows ?? 0;
+      const partialErrorCount = statusData.lastRun?.partialErrors?.length ?? 0;
+      const prevHash = (() => {
+        try {
+          return window.localStorage.getItem(STORAGE_LAST_BUNDLE_HASH);
+        } catch {
+          return null;
+        }
+      })();
+      const needsSync =
+        force ||
+        !statusData.bundleHash ||
+        prevHash !== statusData.bundleHash ||
+        (rawMatchesRef.current.length === 0 && statusData.summary.matchCount > 0);
+
+      if (!needsSync) {
+        setLocalSync({
+          isLocalOrigin: true,
+          status: "up-to-date",
+          message: `Güncel (${statusData.summary.matchCount} maç)`,
+          lastSyncedAt: new Date().toISOString(),
+          lastRunAt: statusData.lastRun?.lastRunAt ?? null,
+          pendingProfileRows,
+          baselineHeld: false,
+          partialErrorCount,
+        });
+        return;
+      }
+
+      setLocalSync((prev) => ({
+        ...prev,
+        isLocalOrigin: true,
+        status: "syncing",
+        pendingProfileRows,
+      }));
+      const bundleResp = await fetch("/api/local-bundle", { cache: "no-store" });
+      if (!bundleResp.ok) {
+        throw new Error(`HTTP ${bundleResp.status}`);
+      }
+      const rawText = await bundleResp.text();
+      const plan = classifyAndPlanImportFiles({
+        inputs: [{ fileName: "volleyrate-bundle.json", rawText }],
+        currentMatches: rawMatchesRef.current,
+        currentBaselineV2: baselineRef.current.calibrated
+          ? baselineRef.current
+          : null,
+        currentSetterEnrichment: setterEnrichRef.current,
+        currentSetterBaseline: setterBaseRef.current,
+      });
+
+      if (!plan.hasValidData) {
+        setLocalSync((prev) => ({
+          ...prev,
+          isLocalOrigin: true,
+          status: "error",
+          message: "Yerel pakette geçerli veri bulunamadı.",
+        }));
+        return;
+      }
+
+      const meta: DataCenterMeta = {
+        lastUpdatedAt: new Date().toISOString(),
+        lastImportSource: "Yerel Otomatik Senkron (127.0.0.1)",
+        lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
+        lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
+      };
+      if (plan.matchesMerge) {
+        await Promise.all([
+          dbSaveVBLineupDataset(plan.matchesMerge.merged),
+          dbSaveDataCenterMeta(meta),
+        ]);
+        setRawMatches(plan.matchesMerge.merged);
+        setDcMeta(meta);
+        if (!selectedMatchId && plan.matchesMerge.merged.length > 0) {
+          setSelectedMatchId(plan.matchesMerge.merged[0].match_id);
+        }
+      }
+      if (plan.setterMerge) {
+        await dbSaveSetterEnrichment(plan.setterMerge.merged);
+        setSetterEnrichment(plan.setterMerge.merged);
+      }
+      // Only auto-apply baselines when none exists yet (never silently replace frozen baseline)
+      if (
+        plan.baselineV2Change &&
+        !plan.baselineV2Change.requiresConfirmation &&
+        !plan.baselineV2Change.isSameAsCurrent
+      ) {
+        await dbSaveVBLineupBaseline(plan.baselineV2Change.next);
+        setBaseline(plan.baselineV2Change.next);
+      }
+      if (
+        plan.setterBaselineChange &&
+        !plan.setterBaselineChange.requiresConfirmation &&
+        !plan.setterBaselineChange.isSameAsCurrent
+      ) {
+        await dbSaveSetterBaseline(plan.setterBaselineChange.next);
+        setSetterBaseline(plan.setterBaselineChange.next);
+      }
+
+      if (statusData.bundleHash) {
+        try {
+          window.localStorage.setItem(
+            STORAGE_LAST_BUNDLE_HASH,
+            statusData.bundleHash
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      const added = plan.matchesMerge?.addedCount ?? 0;
+      const skipped = plan.matchesMerge?.skippedDuplicates ?? 0;
+      const baselineHeld = Boolean(
+        plan.baselineV2Change?.requiresConfirmation ||
+          plan.setterBaselineChange?.requiresConfirmation
+      );
+      const summaryMsg =
+        added > 0
+          ? `+${added} yeni maç eşitlendi (${skipped} mevcut korundu)`
+          : `Güncel (${statusData.summary.matchCount} maç)`;
+
+      setLocalSync({
+        isLocalOrigin: true,
+        status: "synced",
+        message: summaryMsg,
+        lastSyncedAt: new Date().toISOString(),
+        lastRunAt: statusData.lastRun?.lastRunAt ?? null,
+        pendingProfileRows,
+        baselineHeld,
+        partialErrorCount,
+      });
+      if (added > 0 || baselineHeld) {
+        setSyncBanner(
+          `Yerel senkronizasyon: ${summaryMsg}${
+            baselineHeld
+              ? " · Farklı baseline korundu (Veri Merkezi'nden onaylayın)."
+              : ""
+          }`
+        );
+      }
+    } catch {
+      setLocalSync((prev) => ({
+        ...prev,
+        isLocalOrigin: true,
+        status: "offline",
+        message: "Çevrimdışı veya yerel senkronizasyon geçici olarak kapalı.",
+      }));
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (isBootstrapping || !isLoopbackOrigin()) return;
+    void runSameOriginSync(false);
+    const onFocus = () => void runSameOriginSync(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void runSameOriginSync(false);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    // Periodically poll ONLY the lightweight local status endpoint while visible
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void runSameOriginSync(false);
+      }
+    }, 60_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(intervalId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBootstrapping]);
 
   const rowPad = density === "compact" ? "py-1.5" : "py-2.5";
 
@@ -1878,6 +2134,22 @@ export function VBLineupV2Panel() {
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 pb-24 lg:pb-8 min-w-0">
+          {syncBanner && (
+            <div
+              role="status"
+              className="mb-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2 text-xs text-emerald-300 flex items-center justify-between gap-2"
+            >
+              <span>{syncBanner}</span>
+              <button
+                type="button"
+                onClick={() => setSyncBanner(null)}
+                className="text-emerald-200 hover:text-white cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {isBootstrapping ? (
             <div className="py-24 text-center text-xs vr-text-subtle font-mono">
               Yerel veri yükleniyor...
@@ -1899,6 +2171,8 @@ export function VBLineupV2Panel() {
                 posFilter,
                 minMatches,
               }}
+              localSync={localSync}
+              onManualLocalSync={() => void runSameOriginSync(true)}
               dcMeta={dcMeta}
               onCommitMatches={handleCommitMatches}
               onCommitBaseline={handleCommitBaseline}

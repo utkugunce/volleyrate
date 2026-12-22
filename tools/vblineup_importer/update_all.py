@@ -1,24 +1,24 @@
 """Safe incremental updater for VolleyRate local datasets.
 
-Steps:
-1. Validate output directory is outside any Git repository.
-2. Incrementally discover & import completed VBLineup matches (polite delay,
-   no retries on 403/429/errors). Keeps last known good files on failure.
-3. Determine ONLY the setters that need refreshing:
-   - active setters appearing in newly imported matches, OR
-   - active setters with previously unmatched profile rows, OR
-   - active setters missing from local cache.
-   Does NOT recrawl already-complete setters with no new matches.
-4. Preserve both frozen baselines read-only (never modified).
-5. Validate unique match_ids across the full dataset.
-6. Atomically generate `volleyrate-bundle.json` (`volleyrate-bundle-v1`).
-7. Print a concise summary and optionally open the folder selecting the bundle.
+Features:
+- Cross-process exclusive lockfile (`.updater.lock`) preventing overlapping runs
+- Refuses to operate inside any Git repository
+- Incrementally discovers & imports completed VBLineup matches (polite delay,
+  no retries on 403/429/errors). Keeps last known good files on failure.
+- Refreshes ONLY setters from newly imported matches or previously unmatched rows
+- Preserves both frozen baselines strictly read-only
+- Validates unique match_ids
+- Atomically generates `volleyrate-bundle.json` (`volleyrate-bundle-v1`)
+- Atomically writes `update_status.json` (used by same-origin local UI)
+- `--background`: no Explorer folder opening, no browser UI, logs to `updater.log`
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -31,6 +31,96 @@ if str(THIS_DIR) not in sys.path:
 import build_bundle  # noqa: E402
 import setter_profile_import as spi  # noqa: E402
 import vblineup_import as vbi  # noqa: E402
+
+LOCK_STALE_SECONDS = 30 * 60
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            exit_code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            kernel32.CloseHandle(handle)
+            return bool(ok and exit_code.value == 259)  # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class UpdaterLock:
+    """Exclusive cross-process lockfile with stale-lock recovery."""
+
+    def __init__(self, lock_path: Path):
+        self.lock_path = lock_path
+        self.acquired = False
+
+    def __enter__(self) -> bool:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(
+                    str(self.lock_path),
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                )
+                payload = json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "startedAt": datetime.now(timezone.utc).isoformat(),
+                    }
+                ).encode("utf-8")
+                os.write(fd, payload)
+                os.close(fd)
+                self.acquired = True
+                return True
+            except FileExistsError:
+                # Check if stale (dead PID or older than LOCK_STALE_SECONDS)
+                try:
+                    info = json.loads(self.lock_path.read_text(encoding="utf-8"))
+                    pid = int(info.get("pid", 0))
+                    age = time.time() - self.lock_path.stat().st_mtime
+                    if (pid > 0 and not _pid_alive(pid)) or age > LOCK_STALE_SECONDS:
+                        self.lock_path.unlink(missing_ok=True)
+                        continue
+                except Exception:
+                    try:
+                        age = time.time() - self.lock_path.stat().st_mtime
+                        if age > LOCK_STALE_SECONDS:
+                            self.lock_path.unlink(missing_ok=True)
+                            continue
+                    except OSError:
+                        continue
+                return False
+        return False
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self.acquired:
+            try:
+                self.lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.acquired = False
+
+
+def compute_file_sha256(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def collect_expected_setters(matches: list) -> dict[str, dict]:
@@ -142,174 +232,224 @@ def atomic_write_text(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _append_log(log_path: Path, message: str) -> None:
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write(f"[{stamp}] {message}\n")
+    except OSError:
+        pass
+
+
 def run_update(
     data_dir: Path,
     delay: float = 5.0,
     max_new: int = 14,
     no_network: bool = False,
     open_folder: bool = False,
+    background: bool = False,
 ) -> dict:
     root = data_dir.expanduser().resolve()
     if build_bundle.is_inside_git_repo(root):
         raise PermissionError("Data directory must be outside any Git repository.")
     root.mkdir(parents=True, exist_ok=True)
-    matches_dir = root / "matches"
-    matches_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir = root / "setter_cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    log_path = root / "updater.log"
 
-    partial_errors: list[str] = []
-    new_matches_count = 0
-    new_match_ids: set[str] = set()
+    if background:
+        open_folder = False
 
-    # Load existing match files safely
-    records: list[dict] = []
-    for path in sorted(matches_dir.glob("*.json")):
-        rec = json.loads(path.read_text(encoding="utf-8"))
-        if rec.get("schema_version") != "vblineup-boxscore-0.1":
-            raise ValueError(f"Unknown saved schema in {path.name}")
-        records.append(rec)
+    with UpdaterLock(root / ".updater.lock") as acquired:
+        if not acquired:
+            msg = "Skipped: another updater run is already in progress."
+            _append_log(log_path, msg)
+            if not background:
+                print(msg)
+            return {
+                "skippedOverlap": True,
+                "partialErrors": [],
+                "totalMatches": 0,
+                "newMatches": 0,
+                "pendingProfileRows": 0,
+            }
 
-    if not records and (root / "matches.json").exists():
-        records = json.loads((root / "matches.json").read_text(encoding="utf-8"))
+        matches_dir = root / "matches"
+        matches_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = root / "setter_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
 
-    build_bundle.validate_unique_matches(records)
-    known_urls = {r["source_url"] for r in records if r.get("source_url")}
+        partial_errors: list[str] = []
+        new_matches_count = 0
+        new_match_ids: set[str] = set()
 
-    # 1. Incremental match discovery
-    if not no_network:
-        client = vbi.Client(delay)
-        try:
-            completed, total_links = vbi.schedule_matches(client.get(vbi.SCHEDULE))
-            pending = [u for u in completed if u not in known_urls]
-            print(
-                f"Fikstür tarandı: {total_links} link, {len(completed)} tamamlanan, {len(pending)} yeni maç."
-            )
-            for url in pending[:max_new]:
-                html = client.get(url)
-                rec = vbi.parse_match(html, url)
-                rec["imported_at"] = datetime.now(timezone.utc).isoformat()
-                slug = urlsplit(url).path.split("/")[-1]
-                build_bundle.atomic_write_json(matches_dir / f"{slug}.json", rec)
-                records.append(rec)
-                new_match_ids.add(rec["match_id"])
-                new_matches_count += 1
-                print(f"  + Yeni maç alındı: {rec['title']}", flush=True)
-        except (HTTPError, PermissionError, TimeoutError, ValueError, OSError) as exc:
-            msg = f"Maç güncelleme durduruldu (son sağlam veri korundu): {exc}"
-            print(f"UYARI: {msg}", file=sys.stderr)
-            partial_errors.append(msg)
+        # Load existing match files safely
+        records: list[dict] = []
+        for path in sorted(matches_dir.glob("*.json")):
+            rec = json.loads(path.read_text(encoding="utf-8"))
+            if rec.get("schema_version") != "vblineup-boxscore-0.1":
+                raise ValueError(f"Unknown saved schema in {path.name}")
+            records.append(rec)
 
-        if new_matches_count > 0:
+        if not records and (root / "matches.json").exists():
+            records = json.loads((root / "matches.json").read_text(encoding="utf-8"))
+
+        build_bundle.validate_unique_matches(records)
+        known_urls = {r["source_url"] for r in records if r.get("source_url")}
+
+        # 1. Incremental match discovery
+        if not no_network:
+            client = vbi.Client(delay)
+            try:
+                completed, total_links = vbi.schedule_matches(client.get(vbi.SCHEDULE))
+                pending = [u for u in completed if u not in known_urls]
+                if not background:
+                    print(
+                        f"Fikstür tarandı: {total_links} link, {len(completed)} tamamlanan, {len(pending)} yeni maç."
+                    )
+                for url in pending[:max_new]:
+                    html = client.get(url)
+                    rec = vbi.parse_match(html, url)
+                    rec["imported_at"] = datetime.now(timezone.utc).isoformat()
+                    slug = urlsplit(url).path.split("/")[-1]
+                    build_bundle.atomic_write_json(matches_dir / f"{slug}.json", rec)
+                    records.append(rec)
+                    new_match_ids.add(rec["match_id"])
+                    new_matches_count += 1
+                    if not background:
+                        print(f"  + Yeni maç alındı: {rec['title']}", flush=True)
+            except (HTTPError, PermissionError, TimeoutError, ValueError, OSError) as exc:
+                msg = f"Maç güncelleme durduruldu (son sağlam veri korundu): {exc}"
+                _append_log(log_path, f"WARN: {msg}")
+                if not background:
+                    print(f"UYARI: {msg}", file=sys.stderr)
+                partial_errors.append(msg)
+
+            if new_matches_count > 0:
+                build_bundle.validate_unique_matches(records)
+                records.sort(key=lambda r: (r["match_date"], r["match_id"]))
+                build_bundle.atomic_write_json(root / "matches.json", records)
+                vbi.export_csv(root / "players.csv", records)
+        elif records and not (root / "matches.json").exists():
             build_bundle.validate_unique_matches(records)
             records.sort(key=lambda r: (r["match_date"], r["match_id"]))
             build_bundle.atomic_write_json(root / "matches.json", records)
-            vbi.export_csv(root / "players.csv", records)
-    elif records and not (root / "matches.json").exists():
-        build_bundle.validate_unique_matches(records)
-        records.sort(key=lambda r: (r["match_date"], r["match_id"]))
-        build_bundle.atomic_write_json(root / "matches.json", records)
 
-    # 2. Targeted setter refresh (only new-match setters + previously unmatched/missing)
-    existing_enrichment = build_bundle.load_json_if_exists(root / "setter_profiles.json")
-    setter_meta = collect_expected_setters(records)
-    to_refresh, from_new, from_unmatched = determine_setters_to_refresh(
-        setter_meta=setter_meta,
-        new_match_ids=new_match_ids,
-        existing_enrichment=existing_enrichment,
-        cache_dir=cache_dir,
-    )
-    refreshed_setters: list[str] = []
-    failed_setters: list[str] = []
-
-    if not no_network and to_refresh:
-        sclient = spi.PoliteClient(delay)
-        print(
-            f"Yenilenecek pasör sayısı: {len(to_refresh)} "
-            f"(yeni maç: {len(from_new)}, eksik satır/cache: {len(from_unmatched)})"
+        # 2. Targeted setter refresh (only new-match setters + previously unmatched/missing)
+        existing_enrichment = build_bundle.load_json_if_exists(root / "setter_profiles.json")
+        setter_meta = collect_expected_setters(records)
+        to_refresh, from_new, from_unmatched = determine_setters_to_refresh(
+            setter_meta=setter_meta,
+            new_match_ids=new_match_ids,
+            existing_enrichment=existing_enrichment,
+            cache_dir=cache_dir,
         )
-        for pid in sorted(to_refresh):
-            url = f"{spi.ORIGIN}{spi.SEASON_PATH}/players/{pid}"
+        refreshed_setters: list[str] = []
+        failed_setters: list[str] = []
+
+        if not no_network and to_refresh:
+            sclient = spi.PoliteClient(delay)
+            if not background:
+                print(
+                    f"Yenilenecek pasör sayısı: {len(to_refresh)} "
+                    f"(yeni maç: {len(from_new)}, eksik satır/cache: {len(from_unmatched)})"
+                )
+            for pid in sorted(to_refresh):
+                url = f"{spi.ORIGIN}{spi.SEASON_PATH}/players/{pid}"
+                try:
+                    html = sclient.get(url)
+                    spi.parse_setter_profile(html, pid, url)
+                    atomic_write_text(cache_dir / f"{pid}.html", html)
+                    refreshed_setters.append(pid)
+                    if not background:
+                        print(f"  + Pasör güncellendi: {pid}", flush=True)
+                except (HTTPError, PermissionError, TimeoutError, ValueError, OSError) as exc:
+                    msg = f"Pasör yenileme hatası ({pid}): {exc}"
+                    _append_log(log_path, f"WARN: {msg}")
+                    if not background:
+                        print(f"UYARI: {msg}", file=sys.stderr)
+                    partial_errors.append(msg)
+                    failed_setters.append(pid)
+                    if isinstance(exc, PermissionError) or (
+                        isinstance(exc, HTTPError) and exc.code in (403, 429)
+                    ):
+                        break
+
+        if (refreshed_setters or new_matches_count > 0 or existing_enrichment is None) and any(
+            cache_dir.glob("*.html")
+        ):
+            updated_enrichment = rebuild_enrichment_from_cache(setter_meta, cache_dir)
+            build_bundle.atomic_write_json(root / "setter_profiles.json", updated_enrichment)
+
+        # 3. Atomically build `volleyrate-bundle.json` (baselines strictly read-only)
+        bundle_path, bundle_payload = build_bundle.write_bundle_from_dir(root)
+        summary_info = bundle_payload["summary"]
+        pending_profile_rows = max(
+            0,
+            summary_info["setterExpectedRows"] - summary_info["setterMatchedRows"],
+        )
+        bundle_hash = compute_file_sha256(bundle_path)
+
+        result = {
+            "skippedOverlap": False,
+            "lastRunAt": datetime.now(timezone.utc).isoformat(),
+            "ok": len(partial_errors) == 0,
+            "mode": "background" if background else ("offline" if no_network else "interactive"),
+            "totalMatches": summary_info["matchCount"],
+            "uniqueMatchIds": summary_info["uniqueMatchIds"],
+            "dateRange": summary_info["dateRange"],
+            "newMatches": new_matches_count,
+            "refreshedSetters": refreshed_setters,
+            "retriedUnmatchedCount": len(from_unmatched),
+            "skippedSettersCount": max(0, len(setter_meta) - len(to_refresh)),
+            "failedSetters": failed_setters,
+            "setterMatchedRows": summary_info["setterMatchedRows"],
+            "setterExpectedRows": summary_info["setterExpectedRows"],
+            "pendingProfileRows": pending_profile_rows,
+            "baselineV2Version": summary_info["baselineVersion"],
+            "setterBaselineVersion": summary_info["setterBaselineVersion"],
+            "bundlePath": str(bundle_path),
+            "bundleHash": bundle_hash,
+            "partialErrors": partial_errors,
+        }
+
+        build_bundle.atomic_write_json(root / "update_status.json", result)
+        _append_log(
+            log_path,
+            f"DONE ({result['mode']}): matches={result['totalMatches']} (+{new_matches_count}) "
+            f"setters={result['setterMatchedRows']}/{result['setterExpectedRows']} "
+            f"(pending={pending_profile_rows}, refreshed={len(refreshed_setters)}) "
+            f"errors={len(partial_errors)}",
+        )
+
+        if not background:
+            print("\n================ VOLLEYRATE GÜNCELLEME ÖZETİ ================")
+            print(f"Toplam Maç        : {result['totalMatches']} benzersiz ({result['dateRange']})")
+            print(f"Yeni Eklenen Maç  : {result['newMatches']}")
+            print(
+                f"Pasör Güncelleme  : {len(refreshed_setters)} yenilendi, "
+                f"{result['skippedSettersCount']} değişmedi (gereksiz tarama yok)"
+            )
+            print(
+                f"Pasör Satırları   : {result['setterMatchedRows']} / {result['setterExpectedRows']}"
+                + (f" (bekleyen: {pending_profile_rows})" if pending_profile_rows else "")
+            )
+            print(f"v2 Baseline       : {result['baselineV2Version'] or 'yok'} (dondurulmuş)")
+            print(
+                f"Setter Baseline   : {result['setterBaselineVersion'] or 'yok'} (dondurulmuş)"
+            )
+            print(f"Üretilen Paket    : {result['bundlePath']}")
+            if partial_errors:
+                print(f"Kısmi Uyarılar    : {len(partial_errors)} (son sağlam dosyalar korundu)")
+                for err in partial_errors:
+                    print(f"  - {err}")
+            print("=============================================================\n")
+
+        if open_folder and not background and os.name == "nt":
             try:
-                html = sclient.get(url)
-                # Verify HTML parses as valid profile before replacing cache
-                spi.parse_setter_profile(html, pid, url)
-                atomic_write_text(cache_dir / f"{pid}.html", html)
-                refreshed_setters.append(pid)
-                print(f"  + Pasör güncellendi: {pid}", flush=True)
-            except (HTTPError, PermissionError, TimeoutError, ValueError, OSError) as exc:
-                msg = f"Pasör yenileme hatası ({pid}): {exc}"
-                print(f"UYARI: {msg}", file=sys.stderr)
-                partial_errors.append(msg)
-                failed_setters.append(pid)
-                # Stop on HTTP 403 / 429 / PermissionError to respect site access
-                if isinstance(exc, PermissionError) or (
-                    isinstance(exc, HTTPError) and exc.code in (403, 429)
-                ):
-                    break
+                subprocess.Popen(["explorer", f"/select,{bundle_path}"])
+            except OSError:
+                pass
 
-    # Rebuild setter_profiles.json atomically if we have cache data or updated setters
-    if (refreshed_setters or new_matches_count > 0 or existing_enrichment is None) and any(
-        cache_dir.glob("*.html")
-    ):
-        updated_enrichment = rebuild_enrichment_from_cache(setter_meta, cache_dir)
-        build_bundle.atomic_write_json(root / "setter_profiles.json", updated_enrichment)
-    else:
-        updated_enrichment = existing_enrichment
-
-    # 3. Validate frozen baselines read-only (never modified)
-    baseline_v2 = build_bundle.load_json_if_exists(root / "vblineup-v2-baseline.json")
-    setter_baseline = build_bundle.load_json_if_exists(root / "setter-v1-baseline.json")
-
-    # 4. Atomically build `volleyrate-bundle.json`
-    bundle_path, bundle_payload = build_bundle.write_bundle_from_dir(root)
-    summary_info = bundle_payload["summary"]
-
-    result = {
-        "totalMatches": summary_info["matchCount"],
-        "uniqueMatchIds": summary_info["uniqueMatchIds"],
-        "dateRange": summary_info["dateRange"],
-        "newMatches": new_matches_count,
-        "refreshedSetters": refreshed_setters,
-        "retriedUnmatchedCount": len(from_unmatched),
-        "skippedSettersCount": max(0, len(setter_meta) - len(to_refresh)),
-        "failedSetters": failed_setters,
-        "setterMatchedRows": summary_info["setterMatchedRows"],
-        "setterExpectedRows": summary_info["setterExpectedRows"],
-        "baselineV2Version": summary_info["baselineVersion"],
-        "setterBaselineVersion": summary_info["setterBaselineVersion"],
-        "bundlePath": str(bundle_path),
-        "partialErrors": partial_errors,
-    }
-
-    print("\n================ VOLLEYRATE GÜNCELLEME ÖZETİ ================")
-    print(f"Toplam Maç        : {result['totalMatches']} benzersiz ({result['dateRange']})")
-    print(f"Yeni Eklenen Maç  : {result['newMatches']}")
-    print(
-        f"Pasör Güncelleme  : {len(refreshed_setters)} yenilendi, "
-        f"{result['skippedSettersCount']} değişmedi (gereksiz tarama yok)"
-    )
-    print(
-        f"Pasör Satırları   : {result['setterMatchedRows']} / {result['setterExpectedRows']}"
-    )
-    print(f"v2 Baseline       : {result['baselineV2Version'] or 'yok'} (dondurulmuş)")
-    print(
-        f"Setter Baseline   : {result['setterBaselineVersion'] or 'yok'} (dondurulmuş)"
-    )
-    print(f"Üretilen Paket    : {result['bundlePath']}")
-    if partial_errors:
-        print(f"Kısmi Uyarılar    : {len(partial_errors)} (son sağlam dosyalar korundu)")
-        for err in partial_errors:
-            print(f"  - {err}")
-    print("=============================================================\n")
-
-    if open_folder and os.name == "nt":
-        try:
-            subprocess.Popen(["explorer", f"/select,{bundle_path}"])
-        except OSError:
-            pass
-
-    return result
+        return result
 
 
 def main() -> None:
@@ -329,7 +469,12 @@ def main() -> None:
     p.add_argument(
         "--open-folder",
         action="store_true",
-        help="Open Windows Explorer selecting the generated bundle",
+        help="Open Windows Explorer selecting the generated bundle (ignored in --background)",
+    )
+    p.add_argument(
+        "--background",
+        action="store_true",
+        help="Quiet background mode for Task Scheduler (no UI/folder opening, logs to updater.log)",
     )
     args = p.parse_args()
     try:
@@ -339,11 +484,14 @@ def main() -> None:
             max_new=args.max_new,
             no_network=args.no_network,
             open_folder=args.open_folder,
+            background=args.background,
         )
     except Exception as exc:
+        if args.background:
+            _append_log(args.data_dir.expanduser().resolve() / "updater.log", f"FATAL: {exc}")
         print(f"KRİTİK HATA (son sağlam dosyalar korundu): {exc}", file=sys.stderr)
         sys.exit(1)
-    if res["partialErrors"]:
+    if res.get("partialErrors"):
         sys.exit(2)
 
 
