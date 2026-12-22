@@ -8,12 +8,20 @@ export type SkillKey =
   | "setting"
   | "dig";
 
+export type ScaleMethod =
+  | "scaled_mad"
+  | "pooled_nonzero_rms"
+  | "pooled_nonzero_iqr"
+  | "prior_fallback";
+
 export interface SkillBaseline {
   median: number;
-  /** Scaled MAD (1.4826 * MAD) or documented prior scale */
+  /** Scaled MAD (1.4826 * MAD) or documented robust pooled/prior scale */
   scale: number;
   sampleCount: number;
   source: "historical" | "pooled" | "prior";
+  scaleMethod?: ScaleMethod;
+  notes?: string;
 }
 
 export interface CompetitionBaseline {
@@ -118,15 +126,31 @@ export function computeScaledMAD(values: number[]): number {
   return 1.4826 * computeMedian(deviations);
 }
 
+function computeIQR(values: number[]): number {
+  if (values.length < 4) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const q1 = sorted[Math.floor((sorted.length - 1) * 0.25)];
+  const q3 = sorted[Math.floor((sorted.length - 1) * 0.75)];
+  return q3 - q1;
+}
+
 /**
  * Computes a robust empirical SkillBaseline (median + scaled MAD) from an
  * external reference dataset. Never pass the match currently being rated.
- * Falls back to `fallback` when sampleCount < minSample or MAD is near zero.
+ *
+ * Zero-MAD fallback policy for sparse skills (e.g. ace/set, kill blocks/set
+ * where >50% of active player-matches are 0):
+ * 1. If `scaledMad >= 1e-6`: use `scaled_mad` directly.
+ * 2. Otherwise try `pooledValues` (or `values`) non-zero observations:
+ *    - If >= 10 non-zero values and IQR > 0: use `pooled_nonzero_iqr` (`IQR / 1.349`).
+ *    - Else if >= 5 non-zero values: use `pooled_nonzero_rms` (`sqrt(mean(x^2))` over non-zero pool).
+ * 3. Otherwise fall back to documented `fallback.scale` (`prior_fallback`).
  */
 export function buildRobustBaseline(
   values: number[],
   fallback: SkillBaseline,
-  minSample = 20
+  minSample = 20,
+  pooledValues?: number[]
 ): SkillBaseline {
   const finite = values.filter((v) => Number.isFinite(v));
   if (finite.length < minSample) {
@@ -134,22 +158,60 @@ export function buildRobustBaseline(
       ...fallback,
       sampleCount: finite.length,
       source: finite.length > 0 ? "pooled" : "prior",
+      scaleMethod: "prior_fallback",
+      notes: `Insufficient sample count (${finite.length} < ${minSample}); retained prior fallback.`,
     };
   }
   const med = computeMedian(finite);
   const scaledMad = computeScaledMAD(finite);
-  if (scaledMad < 1e-6) {
+  if (scaledMad >= 1e-6) {
     return {
       median: med,
-      scale: fallback.scale,
+      scale: scaledMad,
       sampleCount: finite.length,
-      source: "pooled",
+      source: "historical",
+      scaleMethod: "scaled_mad",
     };
   }
+
+  // Zero-MAD fallback using pooled non-zero dispersion (never divides by 0)
+  const sourcePool = (pooledValues ?? finite).filter((v) => Number.isFinite(v));
+  const nonZero = sourcePool.filter((v) => Math.abs(v) > 1e-9);
+  if (nonZero.length >= 10) {
+    const iqrScale = computeIQR(nonZero) / 1.349;
+    if (iqrScale >= 1e-6) {
+      return {
+        median: med,
+        scale: iqrScale,
+        sampleCount: finite.length,
+        source: "pooled",
+        scaleMethod: "pooled_nonzero_iqr",
+        notes: `Zero-MAD on sparse skill; used pooled non-zero IQR/1.349 (n_nz=${nonZero.length}).`,
+      };
+    }
+  }
+  if (nonZero.length >= 5) {
+    const rms = Math.sqrt(
+      nonZero.reduce((acc, v) => acc + v * v, 0) / nonZero.length
+    );
+    if (rms >= 1e-6) {
+      return {
+        median: med,
+        scale: rms,
+        sampleCount: finite.length,
+        source: "pooled",
+        scaleMethod: "pooled_nonzero_rms",
+        notes: `Zero-MAD on sparse skill; used pooled non-zero RMS (n_nz=${nonZero.length}).`,
+      };
+    }
+  }
+
   return {
     median: med,
-    scale: scaledMad,
+    scale: fallback.scale,
     sampleCount: finite.length,
-    source: "historical",
+    source: "pooled",
+    scaleMethod: "prior_fallback",
+    notes: "Zero-MAD with insufficient non-zero pooled observations; retained prior scale.",
   };
 }

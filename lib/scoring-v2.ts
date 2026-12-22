@@ -132,6 +132,75 @@ function isFiniteNumber(v: unknown): v is number {
  * Smooth bounded rating mapping:
  * R = clamp(6 + (z >= 0 ? 4 : 5) * tanh(z / 2), 1, 10)
  */
+export interface DerivedNetAttackResult {
+  status: "exact_unique" | "interval_estimate" | "no_attempts";
+  /** Unique integer net count if exact_unique; midpoint estimate otherwise; 0 if no_attempts. */
+  net: number;
+  min: number;
+  max: number;
+  candidates: number[];
+}
+
+/**
+ * Derives net attack contribution (kills - errors - blocked) from attempts and
+ * a rounded integer efficiency percentage ONLY when a single integer net count
+ * maps to that rounded percentage. Otherwise returns an interval/estimate.
+ */
+export function deriveNetAttackFromRoundedEff(
+  attempts: number | null | undefined,
+  effPct: number | null | undefined
+): DerivedNetAttackResult {
+  if (
+    typeof attempts !== "number" ||
+    !Number.isFinite(attempts) ||
+    attempts <= 0 ||
+    typeof effPct !== "number" ||
+    !Number.isFinite(effPct)
+  ) {
+    return { status: "no_attempts", net: 0, min: 0, max: 0, candidates: [] };
+  }
+
+  const targetRounded = Math.round(effPct);
+  const candidates: number[] = [];
+  for (let k = -Math.floor(attempts); k <= Math.floor(attempts); k++) {
+    if (Math.round((k / attempts) * 100) === targetRounded) {
+      candidates.push(k);
+    }
+  }
+
+  if (candidates.length === 1) {
+    return {
+      status: "exact_unique",
+      net: candidates[0],
+      min: candidates[0],
+      max: candidates[0],
+      candidates,
+    };
+  }
+
+  if (candidates.length > 1) {
+    const min = candidates[0];
+    const max = candidates[candidates.length - 1];
+    return {
+      status: "interval_estimate",
+      net: (min + max) / 2,
+      min,
+      max,
+      candidates,
+    };
+  }
+
+  // Fallback estimate if source percentage rounding differs from Math.round
+  const approx = (effPct / 100) * attempts;
+  return {
+    status: "interval_estimate",
+    net: approx,
+    min: Math.floor(approx),
+    max: Math.ceil(approx),
+    candidates: [],
+  };
+}
+
 export function mapZToRatingV2(z: number): number {
   const amp = z >= 0 ? 4 : 5;
   return clamp(6 + amp * Math.tanh(z / 2), 1, 10);
