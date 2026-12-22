@@ -27,12 +27,14 @@ import {
 import {
   DataCenterMeta,
   dbLoadDataCenterMeta,
+  dbLoadPlayerOverrides,
   dbLoadSetterBaseline,
   dbLoadSetterEnrichment,
   dbLoadVBLineupBaseline,
   dbLoadVBLineupDataset,
   dbLoadWatchlist,
   dbSaveDataCenterMeta,
+  dbSavePlayerOverrides,
   dbSaveSetterBaseline,
   dbSaveSetterEnrichment,
   dbSaveVBLineupBaseline,
@@ -40,6 +42,7 @@ import {
   dbSaveWatchlist,
   WatchlistItem,
 } from "@/lib/db";
+import { VolleyRatePreferences } from "@/lib/data-center";
 import {
   ratePlayerUnified,
   SetterEnrichmentFile,
@@ -143,6 +146,7 @@ export function VBLineupV2Panel() {
   const [setterBaseline, setSetterBaseline] =
     useState<SetterFrozenBaselineBundle | null>(null);
   const [watchlist, setWatchlist] = useState<Record<string, WatchlistItem>>({});
+  const [playerOverrides, setPlayerOverrides] = useState<Record<string, Position>>({});
   const [dcMeta, setDcMeta] = useState<DataCenterMeta | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -263,7 +267,7 @@ export function VBLineupV2Panel() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase] =
+        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase, pOverrides] =
           await Promise.all([
             dbLoadVBLineupDataset(),
             dbLoadVBLineupBaseline(),
@@ -271,6 +275,7 @@ export function VBLineupV2Panel() {
             dbLoadDataCenterMeta(),
             dbLoadSetterEnrichment<SetterEnrichmentFile>(),
             dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
+            dbLoadPlayerOverrides(),
           ]);
         if (cancelled) return;
         if (mList.length > 0) {
@@ -282,6 +287,7 @@ export function VBLineupV2Panel() {
         if (metaLoaded) setDcMeta(metaLoaded);
         if (sEnrich) setSetterEnrichment(sEnrich);
         if (sBase) setSetterBaseline(sBase);
+        if (pOverrides) setPlayerOverrides(pOverrides);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -620,29 +626,88 @@ export function VBLineupV2Panel() {
   const handleRestoreBackup = async (params: {
     matches: VBLineupMatchRaw[];
     baseline: VBLineupBaseline | null;
+    setterEnrichment?: SetterEnrichmentFile | null;
+    setterBaseline?: SetterFrozenBaselineBundle | null;
     watchlist: Record<string, WatchlistItem>;
+    playerOverrides?: Record<string, Position>;
+    preferences?: VolleyRatePreferences | null;
     meta: DataCenterMeta;
   }) => {
-    await Promise.all([
+    const tasks: Promise<void>[] = [
       dbSaveVBLineupDataset(params.matches),
       dbSaveVBLineupBaseline(params.baseline),
       dbSaveWatchlist(params.watchlist),
       dbSaveDataCenterMeta(params.meta),
-    ]);
+    ];
+    if (params.setterEnrichment !== undefined && params.setterEnrichment !== null) {
+      tasks.push(dbSaveSetterEnrichment(params.setterEnrichment));
+    }
+    if (params.setterBaseline !== undefined && params.setterBaseline !== null) {
+      tasks.push(dbSaveSetterBaseline(params.setterBaseline));
+    }
+    if (params.playerOverrides) {
+      tasks.push(dbSavePlayerOverrides(params.playerOverrides));
+    }
+    await Promise.all(tasks);
+
     setRawMatches(params.matches);
     setBaseline(params.baseline ?? VBLINEUP_FALLBACK_BASELINE);
+    if (params.setterEnrichment !== undefined && params.setterEnrichment !== null) {
+      setSetterEnrichment(params.setterEnrichment);
+    }
+    if (params.setterBaseline !== undefined && params.setterBaseline !== null) {
+      setSetterBaseline(params.setterBaseline);
+    }
     setWatchlist(params.watchlist);
+    if (params.playerOverrides) setPlayerOverrides(params.playerOverrides);
     setDcMeta(params.meta);
+    if (!selectedMatchId && params.matches.length > 0) {
+      setSelectedMatchId(params.matches[0].match_id);
+    }
+    if (params.preferences) {
+      setTheme(params.preferences.theme);
+      setDensity(params.preferences.density);
+      if (typeof document !== "undefined") {
+        document.documentElement.setAttribute("data-theme", params.preferences.theme);
+      }
+      try {
+        window.localStorage.setItem(STORAGE_THEME, params.preferences.theme);
+        window.localStorage.setItem(STORAGE_DENSITY, params.preferences.density);
+        if (params.preferences.posFilter) {
+          const validPos = ["ALL", "OH", "OPP", "MB", "S", "L"];
+          if (validPos.includes(params.preferences.posFilter)) {
+            setPosFilter(params.preferences.posFilter as "ALL" | Position);
+            window.localStorage.setItem(STORAGE_POS, params.preferences.posFilter);
+          }
+        }
+        if (
+          typeof params.preferences.minMatches === "number" &&
+          Number.isFinite(params.preferences.minMatches)
+        ) {
+          setMinMatches(params.preferences.minMatches);
+          window.localStorage.setItem(
+            STORAGE_MIN_MATCHES,
+            String(params.preferences.minMatches)
+          );
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
   };
 
   const handleClearAll = async () => {
     await Promise.all([
       dbSaveVBLineupDataset([]),
       dbSaveVBLineupBaseline(null),
+      dbSaveSetterEnrichment(null),
+      dbSaveSetterBaseline(null),
       dbSaveDataCenterMeta(null),
     ]);
     setRawMatches([]);
     setBaseline(VBLINEUP_FALLBACK_BASELINE);
+    setSetterEnrichment(null);
+    setSetterBaseline(null);
     setDcMeta(null);
     setSelectedMatchId("");
     setSelectedProfileKey(null);
@@ -1827,6 +1892,13 @@ export function VBLineupV2Panel() {
               setterEnrichment={setterEnrichment}
               setterBaseline={setterBaseline}
               watchlist={watchlist}
+              playerOverrides={playerOverrides}
+              preferences={{
+                theme,
+                density,
+                posFilter,
+                minMatches,
+              }}
               dcMeta={dcMeta}
               onCommitMatches={handleCommitMatches}
               onCommitBaseline={handleCommitBaseline}
