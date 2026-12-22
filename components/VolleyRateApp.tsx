@@ -1,0 +1,579 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  ArrowUpDown,
+  Bookmark,
+  Eye,
+  EyeOff,
+  History,
+  SlidersHorizontal,
+  Sparkles,
+  Trophy,
+} from "lucide-react";
+import { DEMO_MATCH } from "@/lib/demo-data";
+import {
+  buildHistoryEntry,
+  getMatchHistoryId,
+  loadHistory,
+  persistHistory,
+  SavedMatchEntry,
+  upsertHistoryEntry,
+} from "@/lib/history";
+import { parseBoxScore } from "@/lib/parser";
+import { getNextPosition } from "@/lib/positions";
+import {
+  DEFAULT_CONFIG,
+  rateTeam,
+  WEIGHT_PROFILES,
+} from "@/lib/scoring";
+import {
+  MatchData,
+  Position,
+  ScoringConfig,
+  WeightProfileId,
+} from "@/lib/types";
+import { BookmarkletModal } from "./BookmarkletModal";
+import { HistoryDrawer } from "./HistoryDrawer";
+import { InputPanel } from "./InputPanel";
+import { SettingsDrawer } from "./SettingsDrawer";
+import { TeamCard } from "./TeamCard";
+
+const STORAGE_KEY = "volleyrate_scoring_config_v1";
+
+export function VolleyRateApp() {
+  const [match, setMatch] = useState<MatchData | null>(null);
+  const [sourceLabel, setSourceLabel] = useState<string>("");
+  const [config, setConfig] = useState<ScoringConfig>(DEFAULT_CONFIG);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [bookmarkletOpen, setBookmarkletOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<SavedMatchEntry[]>([]);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const [sortByRating, setSortByRating] = useState(false);
+  const [showInactive, setShowInactive] = useState(false);
+
+  // Manual position overrides keyed by `${team}-${playerId}`
+  const [homeOverrides, setHomeOverrides] = useState<Record<string, Position>>({});
+  const [awayOverrides, setAwayOverrides] = useState<Record<string, Position>>({});
+
+  // Load persisted config and match history from localStorage, and handle #import= bookmarklet hash
+  useEffect(() => {
+    let loadedConfig = DEFAULT_CONFIG;
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ScoringConfig;
+        if (parsed?.weights && typeof parsed.slope === "number") {
+          loadedConfig = parsed;
+          setConfig(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const savedHistory = loadHistory();
+    setHistory(savedHistory);
+
+    const hash = window.location.hash;
+    if (hash && hash.includes("#import=")) {
+      const encoded = hash.split("#import=")[1];
+      if (encoded) {
+        try {
+          const decodedStr = decodeURIComponent(escape(atob(encoded)));
+          const payload = JSON.parse(decodedStr) as {
+            homeName?: string;
+            awayName?: string;
+            homeText?: string;
+            awayText?: string;
+            title?: string;
+            sourceUrl?: string;
+          };
+
+          const homeParsed = parseBoxScore(payload.homeText ?? "");
+          const awayParsed = parseBoxScore(payload.awayText ?? "");
+
+          if (homeParsed.players.length > 0 || awayParsed.players.length > 0) {
+            const importedMatch: MatchData = {
+              home: {
+                name: payload.homeName?.trim() || "Ev Sahibi",
+                players: homeParsed.players,
+                format: homeParsed.format,
+              },
+              away: {
+                name: payload.awayName?.trim() || "Deplasman",
+                players: awayParsed.players,
+                format: awayParsed.format,
+              },
+              matchTitle:
+                payload.title?.trim() ||
+                `${payload.homeName || "Ev Sahibi"} vs ${payload.awayName || "Deplasman"}`,
+              sourceUrl: payload.sourceUrl,
+              fetchedAt: new Date().toISOString(),
+            };
+            setMatch(importedMatch);
+            setSourceLabel("Tek Tık Yer İmi (Bookmarklet)");
+            setImportError(null);
+            // Save imported match & calculated ratings immediately to history
+            const rHome = rateTeam(importedMatch.home.players, loadedConfig, {});
+            const rAway = rateTeam(importedMatch.away.players, loadedConfig, {});
+            const entry = buildHistoryEntry(
+              importedMatch,
+              "Tek Tık Yer İmi (Bookmarklet)",
+              rHome,
+              rAway,
+              {},
+              {}
+            );
+            const nextHistory = upsertHistoryEntry(savedHistory, entry);
+            setHistory(nextHistory);
+            persistHistory(nextHistory);
+          } else {
+            setImportError(
+              "Yer imi üzerinden gelen veride geçerli oyuncu satırı bulunamadı."
+            );
+          }
+        } catch {
+          setImportError(
+            "Yer imi verisi çözümlenemedi. Lütfen yer imini güncelleyip tekrar deneyin."
+          );
+        } finally {
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      }
+    }
+  }, []);
+
+  // Persist config changes
+  const updateConfig = (next: ScoringConfig) => {
+    setConfig(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleProfileChange = (profileId: WeightProfileId) => {
+    if (profileId === "custom") {
+      setSettingsOpen(true);
+      return;
+    }
+    const preset = WEIGHT_PROFILES[profileId];
+    updateConfig({
+      profile: profileId,
+      slope: preset.slope,
+      weights: preset.weights,
+    });
+  };
+
+  const handleResetConfig = () => {
+    updateConfig(DEFAULT_CONFIG);
+  };
+
+  const saveCurrentToHistory = (
+    targetMatch: MatchData,
+    label: string,
+    hOverrides: Record<string, Position>,
+    aOverrides: Record<string, Position>,
+    activeConfig: ScoringConfig = config
+  ) => {
+    const rHome = rateTeam(targetMatch.home.players, activeConfig, hOverrides);
+    const rAway = rateTeam(targetMatch.away.players, activeConfig, aOverrides);
+    const entry = buildHistoryEntry(
+      targetMatch,
+      label,
+      rHome,
+      rAway,
+      hOverrides,
+      aOverrides
+    );
+    setHistory((prev) => {
+      const next = upsertHistoryEntry(prev, entry);
+      persistHistory(next);
+      return next;
+    });
+  };
+
+  const handleMatchLoaded = (nextMatch: MatchData, label: string) => {
+    setMatch(nextMatch);
+    setSourceLabel(label);
+    setHomeOverrides({});
+    setAwayOverrides({});
+    saveCurrentToHistory(nextMatch, label, {}, {}, config);
+  };
+
+  const handleSelectHistory = (entry: SavedMatchEntry) => {
+    setMatch(entry.match);
+    setSourceLabel(entry.sourceLabel);
+    setHomeOverrides(entry.homeOverrides ?? {});
+    setAwayOverrides(entry.awayOverrides ?? {});
+  };
+
+  const handleDeleteHistory = (id: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      persistHistory(next);
+      return next;
+    });
+  };
+
+  const handleClearHistory = () => {
+    setHistory([]);
+    persistHistory([]);
+  };
+
+  const handleLoadDemo = () => {
+    handleMatchLoaded(DEMO_MATCH, "Demo Veri (5 Setlik Sultanlar Ligi)");
+  };
+
+  const ratedHome = useMemo(
+    () => (match ? rateTeam(match.home.players, config, homeOverrides) : []),
+    [match, config, homeOverrides]
+  );
+
+  const ratedAway = useMemo(
+    () => (match ? rateTeam(match.away.players, config, awayOverrides) : []),
+    [match, config, awayOverrides]
+  );
+
+  const handleCycleHomePos = (playerId: string) => {
+    const player = ratedHome.find((p) => p.id === playerId);
+    if (!player || !match) return;
+    const nextOverrides = {
+      ...homeOverrides,
+      [playerId]: getNextPosition(player.position),
+    };
+    setHomeOverrides(nextOverrides);
+    saveCurrentToHistory(match, sourceLabel, nextOverrides, awayOverrides);
+  };
+
+  const handleCycleAwayPos = (playerId: string) => {
+    const player = ratedAway.find((p) => p.id === playerId);
+    if (!player || !match) return;
+    const nextOverrides = {
+      ...awayOverrides,
+      [playerId]: getNextPosition(player.position),
+    };
+    setAwayOverrides(nextOverrides);
+    saveCurrentToHistory(match, sourceLabel, homeOverrides, nextOverrides);
+  };
+
+  const activeMatchId = useMemo(
+    () => (match ? getMatchHistoryId(match) : null),
+    [match]
+  );
+
+  const mvp = useMemo(() => {
+    const all = [...ratedHome, ...ratedAway].filter((p) => p.isActive);
+    if (all.length === 0) return null;
+    all.sort((a, b) => b.exactRating - a.exactRating);
+    return all[0];
+  }, [ratedHome, ratedAway]);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+              <Activity className="w-5 h-5 text-zinc-950 stroke-[2.5]" />
+            </div>
+            <div className="leading-none">
+              <h1 className="text-base font-bold tracking-tight text-white">
+                Volley<span className="text-emerald-400">Rate</span>
+              </h1>
+              <p className="text-[10px] text-zinc-400 mt-0.5 hidden sm:block">
+                Bayesian Voleybol Performans Puanlama
+              </p>
+            </div>
+          </div>
+
+          {/* Controls */}
+          <div className="flex items-center gap-2 overflow-x-auto">
+            {/* Weight Profile Selector */}
+            <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-1.5">
+              <span className="text-[11px] text-zinc-400 hidden md:inline">
+                Profil:
+              </span>
+              <select
+                value={config.profile}
+                onChange={(e) =>
+                  handleProfileChange(e.target.value as WeightProfileId)
+                }
+                className="bg-transparent text-xs font-medium text-zinc-100 focus:outline-none cursor-pointer pr-1"
+                aria-label="Ağırlık Profili"
+              >
+                <option value="balanced" className="bg-zinc-900 text-zinc-100">
+                  Dengeli (Varsayılan)
+                </option>
+                <option value="moneyball" className="bg-zinc-900 text-zinc-100">
+                  Verimlilik Odaklı (Moneyball)
+                </option>
+                <option value="scoring" className="bg-zinc-900 text-zinc-100">
+                  Skor & BP Odaklı
+                </option>
+                {config.profile === "custom" && (
+                  <option value="custom" className="bg-zinc-900 text-emerald-300">
+                    Özel Ayarlar
+                  </option>
+                )}
+              </select>
+            </div>
+
+            {/* History Button */}
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden md:inline">Geçmiş</span>
+              {history.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
+                  {history.length}
+                </span>
+              )}
+            </button>
+
+            {/* Bookmarklet Button */}
+            <button
+              type="button"
+              onClick={() => setBookmarkletOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Tek Tık Yer İmi</span>
+            </button>
+
+            {/* Settings Button */}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors shrink-0 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Katsayı Ayarları</span>
+            </button>
+
+            {/* Demo Data Button */}
+            <button
+              type="button"
+              onClick={handleLoadDemo}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Demo Veri</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Import Error Banner (if #import= failed) */}
+        {importError && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200">
+            <span>{importError}</span>
+            <button
+              type="button"
+              onClick={() => setImportError(null)}
+              className="text-rose-300 hover:text-white underline shrink-0 cursor-pointer"
+            >
+              Kapat
+            </button>
+          </div>
+        )}
+
+        {/* Dual Input Panel */}
+        <InputPanel
+          onMatchLoaded={handleMatchLoaded}
+          onLoadDemo={handleLoadDemo}
+          onOpenBookmarklet={() => setBookmarkletOpen(true)}
+        />
+
+        {/* Results Section */}
+        {match ? (
+          <div className="space-y-4">
+            {/* Match Meta & Filter Toolbar */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-1">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-zinc-100">
+                    {match.matchTitle ||
+                      `${match.home.name} - ${match.away.name}`}
+                  </span>
+                  {sourceLabel && (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
+                      {sourceLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap text-xs text-zinc-400">
+                  {match.setScores && match.setScores.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      {match.setScores.map((sc, i) => (
+                        <span
+                          key={i}
+                          className="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300"
+                        >
+                          {sc}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {mvp && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-full">
+                      <Trophy className="w-3 h-3" />
+                      MVP: {mvp.name} ({mvp.finalRating})
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Toggles */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSortByRating((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    sortByRating
+                      ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                      : "bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
+                  }`}
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  {sortByRating
+                    ? "Puana göre sıralı"
+                    : "Puana göre sırala"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowInactive((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    showInactive
+                      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                      : "bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
+                  }`}
+                >
+                  {showInactive ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  Süre almayanları göster
+                </button>
+              </div>
+            </div>
+
+            {/* Side-by-side Team Cards */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+              <TeamCard
+                teamName={match.home.name}
+                setsWon={match.home.setsWon}
+                players={ratedHome}
+                sortByRating={sortByRating}
+                showInactive={showInactive}
+                onCyclePosition={handleCycleHomePos}
+              />
+              <TeamCard
+                teamName={match.away.name}
+                setsWon={match.away.setsWon}
+                players={ratedAway}
+                sortByRating={sortByRating}
+                showInactive={showInactive}
+                onCyclePosition={handleCycleAwayPos}
+              />
+            </div>
+
+            {/* Legend */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 px-1 text-[11px] text-zinc-500">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
+                  9–10 Elit
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-cyan-500/40 border border-cyan-500/60" />
+                  7–8 İyi / Çok İyi
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/40 border border-amber-500/60" />
+                  6 Ortalama
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-rose-500/35 border border-rose-500/50" />
+                  1–5 Gelişim / Düşük
+                </span>
+              </div>
+              <div>
+                Pozisyon rozetine tıklayarak{" "}
+                <span className="font-mono text-zinc-400">
+                  OH → OPP → MB → S → L
+                </span>{" "}
+                döngüsüyle manuel değiştirebilirsiniz.
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Empty State */
+          <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-10 sm:p-14 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto text-emerald-400">
+              <Activity className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5 max-w-md mx-auto">
+              <h2 className="text-base font-semibold text-zinc-100">
+                Analize Başlamak İçin Veri Yükleyin
+              </h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Yukarıdan bir VolleyStation maç linki girin, CEV/TVF/VS box-score
+                tablosunu yapıştırın veya anında test etmek için 5 setlik demo
+                derbi verisini yükleyin.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLoadDemo}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              Demo Veri Yükle
+            </button>
+          </div>
+        )}
+      </main>
+
+      {/* History Drawer */}
+      <HistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        entries={history}
+        activeMatchId={activeMatchId}
+        onSelect={handleSelectHistory}
+        onDelete={handleDeleteHistory}
+        onClearAll={handleClearHistory}
+      />
+
+      {/* Bookmarklet Modal */}
+      <BookmarkletModal
+        open={bookmarkletOpen}
+        onClose={() => setBookmarkletOpen(false)}
+      />
+
+      {/* Settings Drawer */}
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        config={config}
+        onChange={updateConfig}
+        onReset={handleResetConfig}
+      />
+    </div>
+  );
+}
