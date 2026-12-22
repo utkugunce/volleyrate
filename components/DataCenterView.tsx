@@ -22,6 +22,7 @@ import {
   VolleyRatePreferences,
 } from "@/lib/data-center";
 import { LocalSyncUiState } from "@/lib/local-sync";
+import { CloudSyncCard } from "./CloudSyncCard";
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
@@ -337,6 +338,16 @@ export function DataCenterView({
           {VBLINEUP_ENGINE_VERSION}
         </span>
       </div>
+
+      {/* Private Cross-Device Cloud Sync (Owner-only) */}
+      <CloudSyncCard
+        onApplyCloudBundle={async (rawBundleText) => {
+          const file = new File([rawBundleText], "volleyrate-bundle.json", {
+            type: "application/json",
+          });
+          await stageFiles([file]);
+        }}
+      />
 
       {/* Feedback */}
       {localSync?.isLocalOrigin && (
