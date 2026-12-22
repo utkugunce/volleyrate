@@ -44,6 +44,13 @@ export function InputPanel({
   const handleFetchUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!matchUrl.trim()) return;
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === "1") {
+      setFetchError(
+        "GitHub Pages statik sürümünde sunucu taraflı link çekme devre dışıdır. Açık maç sekmesinden 'Tek Tık Yer İmi ile Aktar' veya 'Tablo Yapıştır' sekmesini kullanın."
+      );
+      setSuggestFallback(true);
+      return;
+    }
     setLoading(true);
     setFetchError(null);
     setSuggestFallback(false);

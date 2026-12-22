@@ -15,21 +15,25 @@ interface BookmarkletModalProps {
   onClose: () => void;
 }
 
-export function buildBookmarkletCode(origin: string): string {
-  const safeOrigin = JSON.stringify(origin);
+export function buildBookmarkletCode(targetUrl: string): string {
+  const normalizedTarget = targetUrl.endsWith("/") ? targetUrl : `${targetUrl}/`;
+  const safeTarget = JSON.stringify(normalizedTarget);
   // Single-line compact bookmarklet reading DOM tables from the open tab
-  const fnBody = `(()=>{try{const o=${safeOrigin};const clean=s=>(s||'').replace(/\\s+/g,' ').trim();const tbls=[...document.querySelectorAll('table')].filter(t=>{const trs=t.querySelectorAll('tr');return trs.length>=4;});const pick=(tbl,idx)=>{const rows=[];tbl.querySelectorAll('tr').forEach(tr=>{const cells=[...tr.querySelectorAll('th,td')].map(td=>{let txt=clean(td.innerText||td.textContent);const libEl=td.querySelector('[class*="libero"],[class*="badge"],.label,.pos');if(libEl&&clean(libEl.textContent)==='L'&&!/\\bL\\b/.test(txt)){txt+=' L';}return txt;});if(cells.length>=8)rows.push(cells.join('\\t'));});let name='';let p=tbl.previousElementSibling;for(let i=0;i<5&&p;i++){const t=clean(p.innerText||p.textContent);if(t&&t.length>=2&&t.length<=45&&!/set|toplam|total|stats|istatistik/i.test(t)){name=t;break;}p=p.previousElementSibling;}if(!name&&tbl.parentElement){const h=tbl.parentElement.querySelector('h1,h2,h3,h4,[class*="team-name"],[class*="teamName"],.team-name');if(h){const t=clean(h.textContent);if(t&&t.length<=45)name=t;}}return{name:name||(idx===0?'Ev Sahibi':'Deplasman'),text:rows.join('\\n'),count:rows.length};};const parsed=tbls.map((t,i)=>pick(t,i)).filter(x=>x.count>=3);if(parsed.length===0){alert('VolleyRate: Bu sayfada uygun istatistik tablosu bulunamadı. Maç istatistik sekmesinin açık olduğundan emin olun.');return;}const payload={homeName:parsed[0]?.name||'Ev Sahibi',awayName:parsed[1]?.name||'Deplasman',homeText:parsed[0]?.text||'',awayText:parsed[1]?.text||'',title:document.title||'',sourceUrl:location.href};const enc=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));window.open(o+'/#import='+enc,'_blank');}catch(e){alert('VolleyRate aktarım hatası: '+(e&&e.message?e.message:e));}})();`;
+  const fnBody = `(()=>{try{const o=${safeTarget};const clean=s=>(s||'').replace(/\\s+/g,' ').trim();const tbls=[...document.querySelectorAll('table')].filter(t=>{const trs=t.querySelectorAll('tr');return trs.length>=4;});const pick=(tbl,idx)=>{const rows=[];tbl.querySelectorAll('tr').forEach(tr=>{const cells=[...tr.querySelectorAll('th,td')].map(td=>{let txt=clean(td.innerText||td.textContent);const libEl=td.querySelector('[class*="libero"],[class*="badge"],.label,.pos');if(libEl&&clean(libEl.textContent)==='L'&&!/\\bL\\b/.test(txt)){txt+=' L';}return txt;});if(cells.length>=8)rows.push(cells.join('\\t'));});let name='';let p=tbl.previousElementSibling;for(let i=0;i<5&&p;i++){const t=clean(p.innerText||p.textContent);if(t&&t.length>=2&&t.length<=45&&!/set|toplam|total|stats|istatistik/i.test(t)){name=t;break;}p=p.previousElementSibling;}if(!name&&tbl.parentElement){const h=tbl.parentElement.querySelector('h1,h2,h3,h4,[class*="team-name"],[class*="teamName"],.team-name');if(h){const t=clean(h.textContent);if(t&&t.length<=45)name=t;}}return{name:name||(idx===0?'Ev Sahibi':'Deplasman'),text:rows.join('\\n'),count:rows.length};};const parsed=tbls.map((t,i)=>pick(t,i)).filter(x=>x.count>=3);if(parsed.length===0){alert('VolleyRate: Bu sayfada uygun istatistik tablosu bulunamadı. Maç istatistik sekmesinin açık olduğundan emin olun.');return;}const payload={homeName:parsed[0]?.name||'Ev Sahibi',awayName:parsed[1]?.name||'Deplasman',homeText:parsed[0]?.text||'',awayText:parsed[1]?.text||'',title:document.title||'',sourceUrl:location.href};const enc=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));window.open(o+'#import='+enc,'_blank');}catch(e){alert('VolleyRate aktarım hatası: '+(e&&e.message?e.message:e));}})();`;
   return `javascript:${fnBody}`;
 }
 
 export function BookmarkletModal({ open, onClose }: BookmarkletModalProps) {
-  const [origin, setOrigin] = useState("http://localhost:3001");
+  const [origin, setOrigin] = useState("https://utkugunce.github.io/volleyrate/");
   const [copied, setCopied] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      setOrigin(window.location.origin);
+      const path = window.location.pathname.endsWith("/")
+        ? window.location.pathname
+        : `${window.location.pathname}/`;
+      setOrigin(`${window.location.origin}${path}`);
     }
   }, []);
 
