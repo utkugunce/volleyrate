@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowUpDown,
+  BarChart3,
   Bookmark,
   Eye,
   EyeOff,
@@ -37,6 +38,7 @@ import {
 import { BookmarkletModal } from "./BookmarkletModal";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { InputPanel } from "./InputPanel";
+import { SeasonView } from "./SeasonView";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { TeamCard } from "./TeamCard";
 
@@ -50,6 +52,7 @@ export function VolleyRateApp() {
   const [bookmarkletOpen, setBookmarkletOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SavedMatchEntry[]>([]);
+  const [viewMode, setViewMode] = useState<"match" | "season">("match");
   const [importError, setImportError] = useState<string | null>(null);
 
   const [sortByRating, setSortByRating] = useState(false);
@@ -203,6 +206,7 @@ export function VolleyRateApp() {
     setSourceLabel(label);
     setHomeOverrides({});
     setAwayOverrides({});
+    setViewMode("match");
     saveCurrentToHistory(nextMatch, label, {}, {}, config);
   };
 
@@ -211,6 +215,7 @@ export function VolleyRateApp() {
     setSourceLabel(entry.sourceLabel);
     setHomeOverrides(entry.homeOverrides ?? {});
     setAwayOverrides(entry.awayOverrides ?? {});
+    setViewMode("match");
   };
 
   const handleDeleteHistory = (id: string) => {
@@ -397,8 +402,58 @@ export function VolleyRateApp() {
           onOpenBookmarklet={() => setBookmarkletOpen(true)}
         />
 
+        {/* Mode Switcher: Single Match vs Cumulative Season */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/90 border border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setViewMode("match")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                viewMode === "match"
+                  ? "bg-zinc-800 text-emerald-300 shadow-sm"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Maç Analizi
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("season")}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                viewMode === "season"
+                  ? "bg-zinc-800 text-cyan-300 shadow-sm"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              Sezon İstatistikleri
+              {history.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] font-bold">
+                  {history.length} maç
+                </span>
+              )}
+            </button>
+          </div>
+          {history.length > 0 && viewMode === "match" && (
+            <button
+              type="button"
+              onClick={() => setViewMode("season")}
+              className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline cursor-pointer"
+            >
+              Tüm {history.length} maçın toplam puan & istatistiklerini gör →
+            </button>
+          )}
+        </div>
+
         {/* Results Section */}
-        {match ? (
+        {viewMode === "season" ? (
+          <SeasonView
+            entries={history}
+            config={config}
+            onLoadDemo={handleLoadDemo}
+          />
+        ) : match ? (
           <div className="space-y-4">
             {/* Match Meta & Filter Toolbar */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-1">
