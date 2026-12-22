@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlignJustify,
@@ -100,6 +100,15 @@ import { CourtSlot, VolleyballCourt } from "./VolleyballCourt";
 import { WeeklyReportView } from "./WeeklyReportView";
 import { TacticalAnalyticsView } from "./TacticalAnalyticsView";
 import { OpponentAdjustedView } from "./OpponentAdjustedView";
+import {
+  fetchCloudManifest,
+  fetchVerifiedCloudBundle,
+  loadStoredCloudSession,
+  refreshCloudSession,
+  shouldSkipCloudSync,
+  STORAGE_CLOUD_LAST_SHA_KEY,
+  STORAGE_CLOUD_ORIGIN_KEY,
+} from "@/lib/cloud-sync";
 import { LiberoPilotView } from "./LiberoPilotView";
 import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
 import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
@@ -562,6 +571,185 @@ export function VBLineupV2Panel() {
       syncInFlightRef.current = false;
     }
   };
+
+  // Root-level refs for libero state (avoid stale closures in cloud sync)
+  const liberoEnrichRef = useRef<LiberoEnrichmentFile | null>(null);
+  liberoEnrichRef.current = liberoEnrichment;
+  const liberoBaseRef = useRef<NextGenBaseline | null>(null);
+  liberoBaseRef.current = liberoBaseline;
+  const cloudSyncInFlightRef = useRef(false);
+
+  const applyCloudBundleText = useCallback(async (rawText: string) => {
+    const plan = classifyAndPlanImportFiles({
+      inputs: [{ fileName: "volleyrate-bundle.json", rawText }],
+      currentMatches: rawMatchesRef.current,
+      currentBaselineV2: baselineRef.current.calibrated
+        ? baselineRef.current
+        : null,
+      currentSetterEnrichment: setterEnrichRef.current,
+      currentSetterBaseline: setterBaseRef.current,
+    });
+    if (!plan.hasValidData) {
+      throw new Error("Bulut paketinde geçerli VolleyRate verisi bulunamadı.");
+    }
+    // Reject conflicting frozen baselines across ALL THREE frozen baselines
+    const existingLibBaseVersion = liberoBaseRef.current?.baselineVersion;
+    const incomingLibBaseVersion = plan.liberoBaselineToSave?.baselineVersion;
+    const liberoBaselineConflict = Boolean(
+      existingLibBaseVersion &&
+        incomingLibBaseVersion &&
+        existingLibBaseVersion !== incomingLibBaseVersion
+    );
+    const baselineConflict = Boolean(
+      (plan.baselineV2Change &&
+        !plan.baselineV2Change.isSameAsCurrent &&
+        plan.baselineV2Change.requiresConfirmation) ||
+        (plan.setterBaselineChange &&
+          !plan.setterBaselineChange.isSameAsCurrent &&
+          plan.setterBaselineChange.requiresConfirmation) ||
+        liberoBaselineConflict
+    );
+    if (baselineConflict) {
+      throw new Error(
+        "Dondurulmuş baseline çakışması nedeniyle otomatik içe aktarım reddedildi (mevcut baseline korundu)."
+      );
+    }
+
+    const meta: DataCenterMeta = {
+      lastUpdatedAt: new Date().toISOString(),
+      lastImportSource: "Özel Bulut Senkronizasyonu",
+      lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
+      lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
+    };
+
+    // Transaction-like persistence: persist all six datasets first, update UI state after
+    const writes: Promise<unknown>[] = [];
+    if (plan.matchesMerge) {
+      writes.push(dbSaveVBLineupDataset(plan.matchesMerge.merged));
+      writes.push(dbSaveDataCenterMeta(meta));
+    }
+    if (plan.setterMerge) {
+      writes.push(dbSaveSetterEnrichment(plan.setterMerge.merged));
+    }
+    if (plan.liberoEnrichmentToSave) {
+      writes.push(dbSaveLiberoEnrichment(plan.liberoEnrichmentToSave));
+    }
+    if (plan.liberoBaselineToSave && !liberoBaseRef.current) {
+      writes.push(dbSaveLiberoBaseline(plan.liberoBaselineToSave));
+    }
+    if (
+      plan.baselineV2Change &&
+      !plan.baselineV2Change.isSameAsCurrent &&
+      !plan.baselineV2Change.requiresConfirmation
+    ) {
+      writes.push(dbSaveVBLineupBaseline(plan.baselineV2Change.next));
+    }
+    if (
+      plan.setterBaselineChange &&
+      !plan.setterBaselineChange.isSameAsCurrent &&
+      !plan.setterBaselineChange.requiresConfirmation
+    ) {
+      writes.push(dbSaveSetterBaseline(plan.setterBaselineChange.next));
+    }
+    await Promise.all(writes);
+
+    // Commit UI state only after all IndexedDB writes succeed
+    const wasEmpty = rawMatchesRef.current.length === 0;
+    if (plan.matchesMerge) {
+      setRawMatches(plan.matchesMerge.merged);
+      setDcMeta(meta);
+      if (plan.matchesMerge.merged.length > 0) {
+        setSelectedMatchId((prev) => prev || plan.matchesMerge!.merged[0].match_id);
+      }
+    }
+    if (plan.setterMerge) setSetterEnrichment(plan.setterMerge.merged);
+    if (plan.liberoEnrichmentToSave) setLiberoEnrichment(plan.liberoEnrichmentToSave);
+    if (plan.liberoBaselineToSave && !liberoBaseRef.current) {
+      setLiberoBaseline(plan.liberoBaselineToSave);
+    }
+    if (
+      plan.baselineV2Change &&
+      !plan.baselineV2Change.isSameAsCurrent &&
+      !plan.baselineV2Change.requiresConfirmation
+    ) {
+      setBaseline(plan.baselineV2Change.next);
+    }
+    if (
+      plan.setterBaselineChange &&
+      !plan.setterBaselineChange.isSameAsCurrent &&
+      !plan.setterBaselineChange.requiresConfirmation
+    ) {
+      setSetterBaseline(plan.setterBaselineChange.next);
+    }
+    try {
+      window.localStorage.setItem(STORAGE_CLOUD_ORIGIN_KEY, "true");
+    } catch {
+      // ignore
+    }
+    if (wasEmpty && (plan.matchesMerge?.merged.length ?? 0) > 0) {
+      setActiveTab("dashboard");
+    }
+  }, []);
+
+  const handleClearCloudCache = useCallback(async () => {
+    try {
+      const isCloudOrigin =
+        typeof window !== "undefined" &&
+        window.localStorage.getItem(STORAGE_CLOUD_ORIGIN_KEY) === "true";
+      if (!isCloudOrigin) return; // Never destroy manual/local data
+      await dbSaveVBLineupDataset([]);
+      setRawMatches([]);
+      setSetterEnrichment(null);
+      setLiberoEnrichment(null);
+      window.localStorage.removeItem(STORAGE_CLOUD_LAST_SHA_KEY);
+      window.localStorage.removeItem(STORAGE_CLOUD_ORIGIN_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Always-mounted root cloud auto-sync (startup, focus, visibilitychange)
+  useEffect(() => {
+    if (isBootstrapping || isLoopbackOrigin()) return;
+    const runRootCloudSync = async () => {
+      const stored = loadStoredCloudSession();
+      if (!stored || cloudSyncInFlightRef.current) return;
+      cloudSyncInFlightRef.current = true;
+      try {
+        const fresh = await refreshCloudSession(stored);
+        const manifest = await fetchCloudManifest(fresh.accessToken);
+        const lastSha = window.localStorage.getItem(STORAGE_CLOUD_LAST_SHA_KEY);
+        const shouldSkip = shouldSkipCloudSync({
+          lastSha,
+          manifestSha: manifest.sha256,
+          localMatchCount: rawMatchesRef.current.length,
+          hasSetterEnrichment: Boolean(setterEnrichRef.current),
+          hasLiberoEnrichment: Boolean(liberoEnrichRef.current),
+          force: false,
+        });
+        if (shouldSkip) return;
+        const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
+        await applyCloudBundleText(rawText);
+        // Mark SHA applied ONLY after all six persisted datasets succeed
+        window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, manifest.sha256);
+      } catch {
+        // Retain last good local data on offline/auth/validation failure
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    };
+    void runRootCloudSync();
+    const onFocus = () => void runRootCloudSync();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void runRootCloudSync();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isBootstrapping, applyCloudBundleText]);
 
   useEffect(() => {
     if (isBootstrapping || !isLoopbackOrigin()) return;
@@ -1076,14 +1264,24 @@ export function VBLineupV2Panel() {
         Analize başlamak için yerel maç ve kalibrasyon dosyalarınızı Veri
         Merkezi&apos;nden içe aktarın.
       </p>
-      <button
-        type="button"
-        onClick={() => setActiveTab("settings")}
-        className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
-      >
-        <Upload className="w-4 h-4" />
-        İçe Aktar
-      </button>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setActiveTab("settings")}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
+        >
+          <Upload className="w-4 h-4" />
+          İçe Aktar
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("settings")}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition-colors cursor-pointer"
+        >
+          <Database className="w-4 h-4" />
+          Buluttan Giriş Yap
+        </button>
+      </div>
     </div>
   );
 
@@ -2222,6 +2420,8 @@ export function VBLineupV2Panel() {
               onCommitBaseline={handleCommitBaseline}
               onCommitSetterEnrichment={handleCommitSetterEnrichment}
               onCommitSetterBaseline={handleCommitSetterBaseline}
+              onApplyCloudBundle={applyCloudBundleText}
+              onClearCloudCache={handleClearCloudCache}
               onRestoreBackup={handleRestoreBackup}
               onClearAll={handleClearAll}
             />

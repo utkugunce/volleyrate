@@ -60,6 +60,8 @@ interface DataCenterViewProps {
   onCommitBaseline: (next: VBLineupBaseline) => Promise<void>;
   onCommitSetterEnrichment?: (next: SetterEnrichmentFile) => Promise<void>;
   onCommitSetterBaseline?: (next: SetterFrozenBaselineBundle) => Promise<void>;
+  onApplyCloudBundle?: (rawBundleText: string) => Promise<void>;
+  onClearCloudCache?: () => Promise<void>;
   onRestoreBackup: (params: {
     matches: VBLineupMatchRaw[];
     baseline: VBLineupBaseline | null;
@@ -102,6 +104,8 @@ export function DataCenterView({
   onCommitBaseline,
   onCommitSetterEnrichment,
   onCommitSetterBaseline,
+  onApplyCloudBundle,
+  onClearCloudCache,
   onRestoreBackup,
   onClearAll,
 }: DataCenterViewProps) {
@@ -341,7 +345,12 @@ export function DataCenterView({
 
       {/* Private Cross-Device Cloud Sync (Owner-only) */}
       <CloudSyncCard
+        onClearCloudCache={onClearCloudCache}
         onApplyCloudBundle={async (rawBundleText) => {
+          if (onApplyCloudBundle) {
+            await onApplyCloudBundle(rawBundleText);
+            return;
+          }
           const plan = classifyAndPlanImportFiles({
             inputs: [{ fileName: "volleyrate-bundle.json", rawText: rawBundleText }],
             currentMatches: rawMatches,
