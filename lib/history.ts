@@ -36,7 +36,20 @@ export interface SavedMatchEntry {
 
 export function getMatchHistoryId(match: MatchData): string {
   if (match.sourceUrl && match.sourceUrl.trim()) {
-    return `url:${match.sourceUrl.trim().replace(/\/+$/, "").toLowerCase()}`;
+    try {
+      const u = new URL(match.sourceUrl.trim());
+      const vsMatch = u.pathname.match(/\/matches\/(\d+)/i);
+      if (vsMatch?.[1]) {
+        return `vs:${u.hostname.toLowerCase()}:${vsMatch[1]}`;
+      }
+      const cleanPath = u.pathname
+        .replace(/^\/(tr|en)\//i, "/")
+        .replace(/\/+$/, "")
+        .toLowerCase();
+      return `url:${u.hostname.toLowerCase()}${cleanPath}`;
+    } catch {
+      return `url:${match.sourceUrl.trim().split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase()}`;
+    }
   }
   const h = match.home.name.trim().toLowerCase();
   const a = match.away.name.trim().toLowerCase();
@@ -47,6 +60,37 @@ export function getMatchHistoryId(match: MatchData): string {
   return `match:${h}__${a}__${sig}`;
 }
 
+export function deduplicateHistory(entries: SavedMatchEntry[]): SavedMatchEntry[] {
+  const byId = new Map<string, SavedMatchEntry>();
+  for (const entry of entries) {
+    const canonicalId = getMatchHistoryId(entry.match);
+    const normalizedEntry: SavedMatchEntry = { ...entry, id: canonicalId };
+    const existing = byId.get(canonicalId);
+    if (!existing) {
+      byId.set(canonicalId, normalizedEntry);
+    } else {
+      // Keep the entry with more active players/teams; tie-break by newer savedAt
+      const curCount =
+        (existing.match.home.players.length > 0 ? 1 : 0) +
+        (existing.match.away.players.length > 0 ? 1 : 0);
+      const newCount =
+        (normalizedEntry.match.home.players.length > 0 ? 1 : 0) +
+        (normalizedEntry.match.away.players.length > 0 ? 1 : 0);
+      if (
+        newCount > curCount ||
+        (newCount === curCount &&
+          new Date(normalizedEntry.savedAt).getTime() >
+            new Date(existing.savedAt).getTime())
+      ) {
+        byId.set(canonicalId, normalizedEntry);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime()
+  );
+}
+
 export function loadHistory(): SavedMatchEntry[] {
   if (typeof window === "undefined") return [];
   try {
@@ -54,7 +98,7 @@ export function loadHistory(): SavedMatchEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed as SavedMatchEntry[];
+    return deduplicateHistory(parsed as SavedMatchEntry[]);
   } catch {
     return [];
   }

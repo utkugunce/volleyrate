@@ -1,4 +1,4 @@
-import { SavedMatchEntry } from "./history";
+import { deduplicateHistory, SavedMatchEntry } from "@/lib/history";
 import { detectTeamPositions, isPlayerActive } from "./positions";
 import { rateTeam } from "./scoring";
 import { Position, ScoringConfig } from "./types";
@@ -90,8 +90,10 @@ export function aggregateSeasonStats(
   entries: SavedMatchEntry[],
   config: ScoringConfig
 ): SeasonSummary {
+  // Always deduplicate by canonical match ID so 1 match is never counted twice
+  const uniqueEntries = deduplicateHistory(entries);
   // Process chronological (oldest -> newest) so match logs are in order
-  const chronological = [...entries].sort(
+  const chronological = [...uniqueEntries].sort(
     (a, b) => new Date(a.savedAt).getTime() - new Date(b.savedAt).getTime()
   );
 
@@ -433,7 +435,7 @@ export function aggregateSeasonStats(
     [...players].sort((a, b) => b.blockPts - a.blockPts)[0] ?? null;
 
   return {
-    totalMatches: entries.length,
+    totalMatches: uniqueEntries.length,
     players,
     teams,
     topRated,
