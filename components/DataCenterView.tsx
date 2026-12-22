@@ -905,6 +905,58 @@ export function DataCenterView({
         </p>
       </section>
 
+      {/* Sources & Methodology Credits */}
+      <section
+        aria-label="Kaynaklar ve Metodoloji"
+        className="rounded-xl bg-zinc-900/45 border border-zinc-800/80 p-4 space-y-2 text-[11px]"
+      >
+        <h3 className="font-bold text-zinc-200 flex items-center gap-1.5">
+          <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+          Kaynaklar &amp; Metodoloji (Sources &amp; Methodology)
+        </h3>
+        <ul className="space-y-1.5 text-zinc-400 leading-relaxed">
+          <li>
+            <strong className="text-zinc-200">Birincil İstatistik Sağlayıcısı:</strong>{" "}
+            <a
+              href="https://vblineup.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-cyan-300 hover:underline"
+            >
+              VBLineup
+            </a>{" "}
+            — Sultanlar Ligi maç box-score ve pasör profil istatistikleri.
+          </li>
+          <li>
+            <strong className="text-zinc-200">Taktik &amp; Metodolojik İlham:</strong>{" "}
+            <a
+              href="https://x.com/SultanlarStat"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-cyan-300 hover:underline"
+            >
+              SultanlarLigi İstatistik (@SultanlarStat)
+            </a>{" "}
+            ve{" "}
+            <a
+              href="https://sultanlarstat.github.io/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-cyan-300 hover:underline"
+            >
+              sultanlarstat.github.io
+            </a>{" "}
+            — taktik analiz ve rakibe göre düzeltilmiş metrik yaklaşımından ilham alınmıştır.
+          </li>
+          <li className="text-zinc-500 text-[10px]">
+            Veri kaynağı ve ilham birbirinden ayrıdır: resmî bir ortaklık bulunmaz ve
+            SultanlarStat&apos;ın veri seti izinsiz olarak yeniden kullanılmaz. İleride
+            doğrudan veri yeniden kullanımı yetkilendirilirse kaynağı ve atfı burada
+            açıkça belgelenir.
+          </li>
+        </ul>
+      </section>
+
       {/* Hidden inputs */}
       <input
         ref={dropFileRef}
