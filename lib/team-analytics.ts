@@ -1,7 +1,10 @@
 import {
-  rateVBLineupPlayer,
-  VBLineupBaseline,
-} from "./scoring-vblineup-v2";
+  ratePlayerUnified,
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+} from "./rating-router";
+import { PreMatchTeamContext } from "./scoring-setter-v1-context";
+import { VBLineupBaseline } from "./scoring-vblineup-v2";
 import { Position } from "./types";
 import { VBLineupNormalizedMatch } from "./vblineup-adapter";
 
@@ -138,7 +141,12 @@ function emptySplit(): TeamSplitMetrics {
 
 export function buildTeamAnalytics(
   matches: VBLineupNormalizedMatch[],
-  baseline: VBLineupBaseline
+  baseline: VBLineupBaseline,
+  setterOpts?: {
+    preCtx?: Map<string, PreMatchTeamContext>;
+    setterEnrichment?: SetterEnrichmentFile | null;
+    setterBaseline?: SetterFrozenBaselineBundle | null;
+  }
 ): {
   teams: TeamAnalyticsSummary[];
   leagueAvg: LeagueTeamAverages;
@@ -298,7 +306,15 @@ export function buildTeamAnalytics(
 
       for (const p of s.side.players) {
         if (!p.isActive || !p.position) continue;
-        const rated = rateVBLineupPlayer(p, baseline);
+        const rated = ratePlayerUnified({
+          player: p,
+          matchId: m.matchId,
+          teamName: s.side.name,
+          v2Baseline: baseline,
+          preCtx: setterOpts?.preCtx,
+          setterEnrichment: setterOpts?.setterEnrichment,
+          setterBaseline: setterOpts?.setterBaseline,
+        });
         const pts = p.points ?? 0;
         const aces = p.aces ?? 0;
         const blocks = p.blockPoints ?? 0;

@@ -19,6 +19,7 @@ import {
   buildWeeklyReport,
   buildWeeklyReportCsv,
 } from "../lib/weekly-reports";
+import { sortMatchEntries } from "../lib/ui-helpers";
 
 function makeSampleRawMatch(
   id: string,
@@ -257,4 +258,27 @@ test("Phase 4: computeIncrementalMerge reconciles postponed match date without d
   assert.equal(res.merged.length, 1);
   assert.equal(res.merged[0].match_date, "2026-12-22");
   assert.equal(res.merged[0].teams[0].players[0].attack_eff_pct, 31);
+});
+
+test("Match table jersey sorting is numeric and keeps missing numbers last in both directions", () => {
+  const sample = [
+    { name: "Missing Null", jerseyNumber: null, points: 5, exactRating: 6.1 },
+    { name: "Ten", jerseyNumber: 10, points: 12, exactRating: 7.5 },
+    { name: "Two", jerseyNumber: 2, points: 8, exactRating: 6.8 },
+    { name: "Missing Zero", jerseyNumber: 0, points: 1, exactRating: 5.5 },
+    { name: "One", jerseyNumber: 1, points: 20, exactRating: 8.2 },
+    { name: "Twelve", jerseyNumber: 12, points: 15, exactRating: 7.0 },
+  ];
+
+  const asc = sortMatchEntries(sample, "jersey", "asc");
+  assert.deepEqual(
+    asc.map((p) => p.name),
+    ["One", "Two", "Ten", "Twelve", "Missing Null", "Missing Zero"]
+  );
+
+  const desc = sortMatchEntries(sample, "jersey", "desc");
+  assert.deepEqual(
+    desc.map((p) => p.name),
+    ["Twelve", "Ten", "Two", "One", "Missing Null", "Missing Zero"]
+  );
 });

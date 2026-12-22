@@ -1,5 +1,10 @@
 import {
-  rateVBLineupPlayer,
+  ratePlayerUnified,
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+} from "./rating-router";
+import { PreMatchTeamContext } from "./scoring-setter-v1-context";
+import {
   VBLINEUP_ALL_SKILLS,
   VBLineupBaseline,
   VBLineupSkillKey,
@@ -80,7 +85,12 @@ function weightedPct(
 
 export function buildScoutingProfiles(
   matches: VBLineupNormalizedMatch[],
-  baseline: VBLineupBaseline
+  baseline: VBLineupBaseline,
+  setterOpts?: {
+    preCtx?: Map<string, PreMatchTeamContext>;
+    setterEnrichment?: SetterEnrichmentFile | null;
+    setterBaseline?: SetterFrozenBaselineBundle | null;
+  }
 ): ScoutingPlayerRecord[] {
   type Acc = {
     key: string;
@@ -125,7 +135,15 @@ export function buildScoutingProfiles(
     for (const { side, opponent, scoreLabel } of sides) {
       for (const p of side.players) {
         if (!p.isActive || !p.position) continue;
-        const r = rateVBLineupPlayer(p, baseline);
+        const r = ratePlayerUnified({
+          player: p,
+          matchId: m.matchId,
+          teamName: side.name,
+          v2Baseline: baseline,
+          preCtx: setterOpts?.preCtx,
+          setterEnrichment: setterOpts?.setterEnrichment,
+          setterBaseline: setterOpts?.setterBaseline,
+        });
         const key = `${side.name}::${p.playerId}`;
         let acc = map.get(key);
         if (!acc) {

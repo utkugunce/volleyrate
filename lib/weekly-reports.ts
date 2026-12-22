@@ -1,6 +1,11 @@
 import {
+  ratePlayerUnified,
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+} from "./rating-router";
+import { PreMatchTeamContext } from "./scoring-setter-v1-context";
+import {
   buildDreamTeamVBLineup,
-  rateVBLineupPlayer,
   selectOverallMvpVBLineup,
   VBLineupBaseline,
   VBLineupRatedPlayer,
@@ -62,7 +67,12 @@ export function buildWeeklyReport(
   week: number | null,
   baseline: VBLineupBaseline,
   scoutingProfiles: ScoutingPlayerRecord[],
-  minSets = 2
+  minSets = 2,
+  setterOpts?: {
+    preCtx?: Map<string, PreMatchTeamContext>;
+    setterEnrichment?: SetterEnrichmentFile | null;
+    setterBaseline?: SetterFrozenBaselineBundle | null;
+  }
 ): WeeklyReportData {
   const weekMatches =
     week === null
@@ -113,7 +123,15 @@ export function buildWeeklyReport(
 
       for (const p of s.side.players) {
         if (!p.isActive || !p.position) continue;
-        const rated = rateVBLineupPlayer(p, baseline);
+        const rated = ratePlayerUnified({
+          player: p,
+          matchId: m.matchId,
+          teamName: s.side.name,
+          v2Baseline: baseline,
+          preCtx: setterOpts?.preCtx,
+          setterEnrichment: setterOpts?.setterEnrichment,
+          setterBaseline: setterOpts?.setterBaseline,
+        });
         const setsPlayed = p.setsPlayed ?? 0;
         const key = `${s.side.name}::${p.playerId}`;
         const seasonProf = profileMap.get(key);

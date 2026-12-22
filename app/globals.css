@@ -1,40 +1,125 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
 :root {
-  --background: #09090b;
-  --foreground: #f4f4f5;
+  --vr-bg: #f3f6fb;
+  --vr-surface: #ffffff;
+  --vr-surface-2: #e9eff7;
+  --vr-surface-3: #dfe7f2;
+  --vr-border: #d0dbe9;
+  --vr-text: #0f172a;
+  --vr-text-muted: #475569;
+  --vr-text-subtle: #64748b;
+  --vr-accent: #2563eb;
+  --vr-accent-soft: rgba(37, 99, 235, 0.12);
+  --vr-court-bg: #e2e8f0;
+  --vr-court-fill: #dbeafe;
+  --vr-court-line: #64748b;
+}
+
+[data-theme="dark"] {
+  --vr-bg: #0b0f17;
+  --vr-surface: #111827;
+  --vr-surface-2: #162032;
+  --vr-surface-3: #1e2a3f;
+  --vr-border: #243044;
+  --vr-text: #e8eef6;
+  --vr-text-muted: #94a3b8;
+  --vr-text-subtle: #64748b;
+  --vr-accent: #3b82f6;
+  --vr-accent-soft: rgba(59, 130, 246, 0.16);
+  --vr-court-bg: #0e1726;
+  --vr-court-fill: #132238;
+  --vr-court-line: #334e6f;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--vr-bg);
+  --color-foreground: var(--vr-text);
+  --color-surface: var(--vr-surface);
+  --color-surface-2: var(--vr-surface-2);
+  --color-border-vr: var(--vr-border);
+  --color-accent: var(--vr-accent);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
 html,
 body {
-  background-color: #09090b;
-  color: #f4f4f5;
+  background-color: var(--vr-bg);
+  color: var(--vr-text);
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
-/* Crisp dark scrollbar */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Surface utility classes for consistent FM/SofaScore contrast in both themes */
+.vr-panel {
+  background-color: var(--vr-surface);
+  border: 1px solid var(--vr-border);
+}
+
+.vr-panel-muted {
+  background-color: var(--vr-surface-2);
+  border: 1px solid var(--vr-border);
+}
+
+.vr-divider {
+  border-color: var(--vr-border);
+}
+
+.vr-text-muted {
+  color: var(--vr-text-muted);
+}
+
+.vr-text-subtle {
+  color: var(--vr-text-subtle);
+}
+
+.vr-input {
+  background-color: var(--vr-surface-2);
+  border: 1px solid var(--vr-border);
+  color: var(--vr-text);
+}
+
+.vr-input:focus {
+  outline: none;
+  border-color: var(--vr-accent);
+  box-shadow: 0 0 0 2px var(--vr-accent-soft);
+}
+
+.vr-row-hover:hover {
+  background-color: var(--vr-surface-2);
+}
+
+.vr-sticky-th th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background-color: var(--vr-surface-2);
+  border-bottom: 1px solid var(--vr-border);
+}
+
+/* Crisp adaptive scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #09090b;
+  background: var(--vr-bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
-  border-radius: 4px;
+  background: var(--vr-border);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: var(--vr-accent);
 }
 
 @media print {
@@ -44,11 +129,13 @@ body {
     color: #09090b !important;
   }
   header,
-  nav {
+  nav,
+  aside {
     display: none !important;
   }
   main {
     padding: 0 !important;
+    margin: 0 !important;
     max-width: 100% !important;
   }
 }

@@ -20,6 +20,10 @@ import {
   IncrementalMergeResult,
   parseLocalBackupPayload,
 } from "@/lib/data-center";
+import {
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+} from "@/lib/rating-router";
 import { DataCenterMeta, WatchlistItem } from "@/lib/db";
 import {
   VBLINEUP_ENGINE_VERSION,
@@ -37,6 +41,8 @@ interface DataCenterViewProps {
     weeksCount: number;
   };
   baseline: VBLineupBaseline;
+  setterEnrichment?: SetterEnrichmentFile | null;
+  setterBaseline?: SetterFrozenBaselineBundle | null;
   watchlist: Record<string, WatchlistItem>;
   dcMeta: DataCenterMeta | null;
   onCommitMatches: (
@@ -44,6 +50,8 @@ interface DataCenterViewProps {
     meta: DataCenterMeta
   ) => Promise<void>;
   onCommitBaseline: (next: VBLineupBaseline) => Promise<void>;
+  onCommitSetterEnrichment?: (next: SetterEnrichmentFile) => Promise<void>;
+  onCommitSetterBaseline?: (next: SetterFrozenBaselineBundle) => Promise<void>;
   onRestoreBackup: (params: {
     matches: VBLineupMatchRaw[];
     baseline: VBLineupBaseline | null;
@@ -59,10 +67,14 @@ export function DataCenterView({
   incompleteCount,
   datasetMeta,
   baseline,
+  setterEnrichment,
+  setterBaseline,
   watchlist,
   dcMeta,
   onCommitMatches,
   onCommitBaseline,
+  onCommitSetterEnrichment,
+  onCommitSetterBaseline,
   onRestoreBackup,
   onClearAll,
 }: DataCenterViewProps) {
@@ -79,7 +91,51 @@ export function DataCenterView({
 
   const matchFileRef = useRef<HTMLInputElement>(null);
   const baselineFileRef = useRef<HTMLInputElement>(null);
+  const setterEnrichRef = useRef<HTMLInputElement>(null);
+  const setterBaselineRef = useRef<HTMLInputElement>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
+
+  const handleStageSetterEnrichment = async (file: File) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as SetterEnrichmentFile;
+      if (!parsed || typeof parsed !== "object" || !parsed.rows) {
+        setErrorMsg("Geçersiz setter_profiles.json formatı.");
+        return;
+      }
+      if (onCommitSetterEnrichment) {
+        await onCommitSetterEnrichment(parsed);
+        setStatusMsg(
+          `Pasör zenginleştirme yüklendi: ${parsed.matched_setter_match_rows ?? Object.keys(parsed.rows).length} satır.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Pasör dosyası okunamadı.");
+    }
+  };
+
+  const handleStageSetterBaseline = async (file: File) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as SetterFrozenBaselineBundle;
+      if (!parsed || !parsed.baselineVersion || !parsed.assistPct) {
+        setErrorMsg("Geçersiz setter-v1-baseline.json formatı.");
+        return;
+      }
+      if (onCommitSetterBaseline) {
+        await onCommitSetterBaseline(parsed);
+        setStatusMsg(
+          `Setter v1 baseline yüklendi: ${parsed.baselineVersion} (λ=0.50 dondurulmuş).`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Setter baseline okunamadı.");
+    }
+  };
 
   const handleStageMatchesFile = async (file: File) => {
     setErrorMsg(null);
@@ -446,6 +502,68 @@ export function DataCenterView({
         </section>
       </div>
 
+      {/* Setter Rating v1 Enrichment & Frozen Baseline */}
+      <section className="rounded-xl bg-zinc-900/65 border border-blue-500/25 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="text-xs font-bold text-zinc-100 flex items-center gap-1.5">
+              <Database className="w-4 h-4 text-blue-400" />
+              Setter Rating v1 (Dondurulmuş λ=0.50 Pilotu)
+            </h3>
+            <p className="text-[11px] text-zinc-400 mt-0.5">
+              λ=0.50 holdout incelemesi sonrası donduruldu; bağımsız olarak
+              doğrulanmamıştır. Yeni gelecek maçlar taze doğrulama kümesi olarak
+              saklanmalıdır.
+            </p>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 shrink-0">
+            {setterEnrichment && setterBaseline ? "Aktif" : "Pasif"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px] font-mono">
+          <div className="rounded-lg bg-zinc-950/60 border border-zinc-800 p-3 flex flex-col justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="text-zinc-500 font-sans text-[10px]">
+                Pasör Profil Zenginleştirme
+              </div>
+              <div className="text-zinc-200 font-bold">
+                {setterEnrichment
+                  ? `${setterEnrichment.matched_setter_match_rows ?? Object.keys(setterEnrichment.rows).length} / ${setterEnrichment.expected_setter_match_rows ?? "?"} satır`
+                  : "Yüklenmedi"}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setterEnrichRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 text-xs font-sans font-semibold border border-blue-500/35 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              setter_profiles.json Yükle
+            </button>
+          </div>
+
+          <div className="rounded-lg bg-zinc-950/60 border border-zinc-800 p-3 flex flex-col justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="text-zinc-500 font-sans text-[10px]">
+                Setter v1 Baseline (Dondurulmuş)
+              </div>
+              <div className="text-zinc-200 font-bold truncate">
+                {setterBaseline ? setterBaseline.baselineVersion : "Yüklenmedi"}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setterBaselineRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-sans font-semibold border border-cyan-500/35 cursor-pointer"
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              setter-v1-baseline.json Yükle
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Backup / Restore */}
       <section className="rounded-xl bg-zinc-900/60 border border-zinc-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -514,6 +632,28 @@ export function DataCenterView({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void handleStageBaselineFile(f);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={setterEnrichRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleStageSetterEnrichment(f);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={setterBaselineRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleStageSetterBaseline(f);
           e.target.value = "";
         }}
       />

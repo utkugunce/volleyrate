@@ -11,6 +11,11 @@ import {
   TrendingUp,
   Trophy,
 } from "lucide-react";
+import {
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+} from "@/lib/rating-router";
+import { PreMatchTeamContext } from "@/lib/scoring-setter-v1-context";
 import { ScoutingPlayerRecord } from "@/lib/player-scouting";
 import {
   getPositionBadgeClasses,
@@ -30,6 +35,9 @@ interface WeeklyReportViewProps {
   onSelectWeek: (week: number) => void;
   baseline: VBLineupBaseline;
   scoutingProfiles: ScoutingPlayerRecord[];
+  preCtx?: Map<string, PreMatchTeamContext>;
+  setterEnrichment?: SetterEnrichmentFile | null;
+  setterBaseline?: SetterFrozenBaselineBundle | null;
   onOpenMatch: (matchId: string) => void;
   onOpenPlayer: (teamName: string, playerId: string) => void;
 }
@@ -41,6 +49,9 @@ export function WeeklyReportView({
   onSelectWeek,
   baseline,
   scoutingProfiles,
+  preCtx,
+  setterEnrichment,
+  setterBaseline,
   onOpenMatch,
   onOpenPlayer,
 }: WeeklyReportViewProps) {
@@ -55,9 +66,19 @@ export function WeeklyReportView({
         reportWeek,
         baseline,
         scoutingProfiles,
-        minSets
+        minSets,
+        { preCtx, setterEnrichment, setterBaseline }
       ),
-    [allMatches, reportWeek, baseline, scoutingProfiles, minSets]
+    [
+      allMatches,
+      reportWeek,
+      baseline,
+      scoutingProfiles,
+      minSets,
+      preCtx,
+      setterEnrichment,
+      setterBaseline,
+    ]
   );
 
   const handleExportCsv = () => {
