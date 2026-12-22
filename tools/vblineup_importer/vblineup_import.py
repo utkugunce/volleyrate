@@ -31,6 +31,84 @@ UNAVAILABLE = ["attack_errors","attack_blocked","serve_attempts","serve_errors",
                "starting_rotation_markers","break_points"]
 MISSING = {"", "-", "–", "—", "N/A"}
 
+TURKISH_MONTHS = {
+    "ocak": 1, "oca": 1,
+    "şubat": 2, "subat": 2, "şub": 2, "sub": 2,
+    "mart": 3, "mar": 3,
+    "nisan": 4, "nis": 4,
+    "mayıs": 5, "mayis": 5, "may": 5,
+    "haziran": 6, "haz": 6,
+    "temmuz": 7, "tem": 7,
+    "ağustos": 8, "agustos": 8, "ağu": 8, "agu": 8,
+    "eylül": 9, "eylul": 9, "eyl": 9,
+    "ekim": 10, "eki": 10,
+    "kasım": 11, "kasim": 11, "kas": 11,
+    "aralık": 12, "aralik": 12, "ara": 12,
+}
+
+
+def extract_actual_match_date(box, url_date):
+    """Extract actual match date from the visible match header.
+
+    Postponed matches on VBLineup retain the original fixture date in their URL
+    while the visible page header displays the actual played date.
+    Returns (match_date_iso, date_source).
+    """
+    search_nodes = [box]
+    if box and box.parent:
+        search_nodes.append(box.parent)
+
+    for node in search_nodes:
+        if not node:
+            continue
+        # 1. Semantic <time datetime="YYYY-MM-DD...">
+        for time_el in node.find_all("time"):
+            dt_attr = (time_el.get("datetime") or "").strip()
+            m_iso = re.match(r"^(\d{4}-\d{2}-\d{2})", dt_attr)
+            if m_iso:
+                return m_iso.group(1), "header_time"
+
+        header_text = node.get_text(" ", strip=True)
+
+        # 2. Explicit ISO date YYYY-MM-DD in visible header text
+        m_iso_txt = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", header_text)
+        if m_iso_txt:
+            y, mo, d = int(m_iso_txt.group(1)), int(m_iso_txt.group(2)), int(m_iso_txt.group(3))
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{mo:02d}-{d:02d}", "header_iso"
+
+        # 3. Dotted DD.MM.YYYY (common Turkish format)
+        m_dot = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b", header_text)
+        if m_dot:
+            d, mo, y = int(m_dot.group(1)), int(m_dot.group(2)), int(m_dot.group(3))
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{mo:02d}-{d:02d}", "header_dotted"
+
+        # 4. Turkish month names (e.g., "22 Aralık 2026" / "22 Ara 2026")
+        m_tr = re.search(
+            r"\b(\d{1,2})\s+([A-Za-zÇĞİÖŞÜçğıöşü]+)\.?\s+(\d{4})\b",
+            header_text,
+        )
+        if m_tr:
+            d, mon_raw, y = int(m_tr.group(1)), m_tr.group(2).lower(), int(m_tr.group(3))
+            mo = TURKISH_MONTHS.get(mon_raw)
+            if mo and 1 <= d <= 31:
+                return f"{y:04d}-{mo:02d}-{d:02d}", "header_turkish"
+
+    return url_date, "url_fallback"
+
+
+def reconcile_record_date(record, new_match_date, date_source="manual"):
+    """Safely update a record's match_date while preserving identity and stats."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", new_match_date):
+        raise ValueError(f"Invalid ISO date: {new_match_date}")
+    fixture_date = record.get("fixture_date") or record["source_url"][-10:]
+    updated = dict(record)
+    updated["fixture_date"] = fixture_date
+    updated["match_date"] = new_match_date
+    updated["date_source"] = date_source
+    return updated
+
 
 def parse_number(value):
     value = value.strip()
@@ -117,9 +195,13 @@ def parse_match(html, url):
     score = re.search(r"\b([0-3])\s*[–—-]\s*([0-3])\b",h.get_text(" ",strip=True))
     if max(map(int,score.groups()))!=3 or min(map(int,score.groups()))>=3:
         raise ValueError("Not a completed best-of-five score.")
+    fixture_date = url[-10:]
+    actual_match_date, date_source = extract_actual_match_date(box, fixture_date)
     return {"schema_version":"vblineup-boxscore-0.1","source":"VBLineup",
             "source_url":url,"match_id":"vblineup:"+urlsplit(url).path.split("/")[-1],
-            "competition":"Sultanlar Ligi","season":"2026/27","match_date":url[-10:],
+            "competition":"Sultanlar Ligi","season":"2026/27",
+            "match_date":actual_match_date,"fixture_date":fixture_date,
+            "date_source":date_source,
             "week":week,"title":h.get_text(" ",strip=True),
             "home_sets":int(score[1]),"away_sets":int(score[2]),"status":"finished",
             "boxscore_complete":True,"rating_ready":False,

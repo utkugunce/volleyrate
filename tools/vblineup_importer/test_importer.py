@@ -1,5 +1,14 @@
 import unittest
-from vblineup_import import ORIGIN, SEASON_PATH, HEADERS, schedule_matches, parse_match, parse_number, valid_match
+from vblineup_import import (
+    ORIGIN,
+    SEASON_PATH,
+    HEADERS,
+    schedule_matches,
+    parse_match,
+    parse_number,
+    valid_match,
+    reconcile_record_date,
+)
 
 URL=ORIGIN+SEASON_PATH+"/matches/team-a-vs-team-b-2026-12-20"
 def sample_table(team,player,role,id):
@@ -37,5 +46,47 @@ class ImportTests(unittest.TestCase):
         self.assertIsNone(parse_number("–"))
         self.assertEqual(parse_number("0"),0)
         self.assertEqual(parse_number("%38,5"),38.5)
+    def test_postponed_match_uses_header_turkish_date(self):
+        postponed_url = ORIGIN + SEASON_PATH + "/matches/aras-kargo-izmir-vs-fenerbahce-istanbul-2026-11-22"
+        html = (
+            '<div><h1>Aras Kargo İzmir 0–3 Fenerbahçe İstanbul</h1>'
+            '<span class="chip">Bitti</span>'
+            '<span class="chip">Normal sezon · 10. Hafta</span>'
+            '<span class="chip">22 Aralık 2026</span></div>'
+            + sample_table("Aras Kargo İzmir", "Player A", "Smaçör", "a")
+            + sample_table("Fenerbahçe İstanbul", "Player B", "Pasör Çaprazı", "b")
+        )
+        r = parse_match(html, postponed_url)
+        self.assertEqual(r["match_date"], "2026-12-22")
+        self.assertEqual(r["fixture_date"], "2026-11-22")
+        self.assertEqual(r["date_source"], "header_turkish")
+        self.assertEqual(r["source_url"], postponed_url)
+        self.assertEqual(r["match_id"], "vblineup:aras-kargo-izmir-vs-fenerbahce-istanbul-2026-11-22")
+        self.assertEqual(r["week"], 10)
+    def test_header_time_tag_and_dotted_date(self):
+        html_time = fixture().replace(
+            '</span></div>',
+            '</span><time datetime="2026-12-22T18:00:00Z">22.12.2026</time></div>',
+            1,
+        )
+        r_time = parse_match(html_time, URL)
+        self.assertEqual(r_time["match_date"], "2026-12-22")
+        self.assertEqual(r_time["date_source"], "header_time")
+        html_dot = fixture().replace(
+            '</span></div>',
+            '</span><span>22.12.2026</span></div>',
+            1,
+        )
+        r_dot = parse_match(html_dot, URL)
+        self.assertEqual(r_dot["match_date"], "2026-12-22")
+        self.assertEqual(r_dot["date_source"], "header_dotted")
+    def test_reconcile_record_date_preserves_identity(self):
+        r = parse_match(fixture(), URL)
+        updated = reconcile_record_date(r, "2026-12-22", date_source="manual_reconcile")
+        self.assertEqual(updated["match_date"], "2026-12-22")
+        self.assertEqual(updated["fixture_date"], "2026-12-20")
+        self.assertEqual(updated["match_id"], r["match_id"])
+        self.assertEqual(updated["source_url"], r["source_url"])
+        self.assertEqual(updated["teams"], r["teams"])
 if __name__=="__main__":
     unittest.main()

@@ -1,31 +1,36 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   ArrowUpDown,
   BarChart3,
   CalendarDays,
   ChevronRight,
   Crown,
   Database,
-  FileJson,
+  FileText,
   LayoutDashboard,
-  Search,
   Settings,
+  Shield,
   Sparkles,
-  Trash2,
   Trophy,
   Upload,
   Users,
 } from "lucide-react";
 import {
+  DataCenterMeta,
+  dbLoadDataCenterMeta,
   dbLoadVBLineupBaseline,
   dbLoadVBLineupDataset,
+  dbLoadWatchlist,
+  dbSaveDataCenterMeta,
   dbSaveVBLineupBaseline,
   dbSaveVBLineupDataset,
+  dbSaveWatchlist,
+  WatchlistItem,
 } from "@/lib/db";
+import { buildScoutingProfiles } from "@/lib/player-scouting";
 import {
   buildDreamTeamVBLineup,
   rateVBLineupPlayer,
@@ -39,46 +44,30 @@ import {
   getPositionBadgeClasses,
   getRatingBadgeClasses,
 } from "@/lib/scoring";
+import { buildTeamAnalytics } from "@/lib/team-analytics";
 import { Position } from "@/lib/types";
 import {
-  isVBLineupMatch,
   normalizeVBLineupMatch,
   VBLineupMatchRaw,
   VBLineupNormalizedMatch,
   VBLineupNormalizedPlayer,
 } from "@/lib/vblineup-adapter";
+import { DataCenterView } from "./DataCenterView";
+import { PlayersExplorer } from "./PlayersExplorer";
 import { RatingDetailDrawer } from "./RatingDetailDrawer";
-import {
-  PlayerMatchLog,
-  PlayerProfileSummary,
-  PlayerProfileView,
-} from "./PlayerProfileView";
+import { TeamsView } from "./TeamsView";
+import { WeeklyReportView } from "./WeeklyReportView";
 
-type NavTab = "dashboard" | "matches" | "players" | "season" | "settings";
+type NavTab =
+  | "dashboard"
+  | "matches"
+  | "teams"
+  | "players"
+  | "season"
+  | "reports"
+  | "settings";
 type SeasonViewMode = "table" | "dream";
 type MatchSortKey = "rating" | "points";
-
-interface PlayerSeasonAgg {
-  key: string;
-  playerId: string;
-  name: string;
-  team: string;
-  position: Position;
-  matches: number;
-  setsTotal: number;
-  ratingSum: number;
-  covSum: number;
-  limitedCount: number;
-  provisionalCount: number;
-  ptsTotal: number;
-  acesTotal: number;
-  blocksTotal: number;
-  digsTotal: number;
-  avgRating: number;
-  avgCoverage: number;
-  isLimited: boolean;
-  isProvisional: boolean;
-}
 
 interface RatedMatchPlayerRef {
   player: VBLineupRatedPlayer;
@@ -100,16 +89,16 @@ interface DrawerSelection {
   matchDate: string;
 }
 
-const NAV_ITEMS: Array<{
+const BOTTOM_NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
   icon: typeof LayoutDashboard;
 }> = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "matches", label: "Maçlar", icon: CalendarDays },
+  { id: "teams", label: "Takımlar", icon: Shield },
   { id: "players", label: "Oyuncular", icon: Users },
   { id: "season", label: "Sezon", icon: BarChart3 },
-  { id: "settings", label: "Ayarlar", icon: Settings },
 ];
 
 export function VBLineupV2Panel() {
@@ -117,6 +106,8 @@ export function VBLineupV2Panel() {
   const [baseline, setBaseline] = useState<VBLineupBaseline>(
     VBLINEUP_FALLBACK_BASELINE
   );
+  const [watchlist, setWatchlist] = useState<Record<string, WatchlistItem>>({});
+  const [dcMeta, setDcMeta] = useState<DataCenterMeta | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [leagueFilter, setLeagueFilter] = useState<string>("ALL");
@@ -129,31 +120,26 @@ export function VBLineupV2Panel() {
   );
   const [seasonSubView, setSeasonSubView] = useState<SeasonViewMode>("table");
   const [posFilter, setPosFilter] = useState<"ALL" | Position>("ALL");
-  const [playerQuery, setPlayerQuery] = useState<string>("");
   const [minMatches, setMinMatches] = useState<number>(2);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const matchFileRef = useRef<HTMLInputElement>(null);
-  const baselineFileRef = useRef<HTMLInputElement>(null);
-
-  // Load persisted local dataset & baseline from IndexedDB on mount
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const [mList, bLoaded] = await Promise.all([
+        const [mList, bLoaded, wLoaded, metaLoaded] = await Promise.all([
           dbLoadVBLineupDataset(),
           dbLoadVBLineupBaseline(),
+          dbLoadWatchlist(),
+          dbLoadDataCenterMeta(),
         ]);
         if (cancelled) return;
         if (mList.length > 0) {
           setRawMatches(mList);
           setSelectedMatchId(mList[0].match_id);
         }
-        if (bLoaded) {
-          setBaseline(bLoaded);
-        }
+        if (bLoaded) setBaseline(bLoaded);
+        if (wLoaded) setWatchlist(wLoaded);
+        if (metaLoaded) setDcMeta(metaLoaded);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -164,19 +150,20 @@ export function VBLineupV2Panel() {
     };
   }, []);
 
-  const normalizedMatches = useMemo<VBLineupNormalizedMatch[]>(() => {
-    return rawMatches
-      .map((r) => {
-        try {
-          return normalizeVBLineupMatch(r);
-        } catch {
-          return null;
-        }
-      })
-      .filter(
-        (m): m is VBLineupNormalizedMatch => m !== null && m.boxscoreComplete
-      )
-      .sort((a, b) => b.matchDate.localeCompare(a.matchDate));
+  const { normalizedMatches, incompleteCount } = useMemo(() => {
+    const complete: VBLineupNormalizedMatch[] = [];
+    let incomplete = 0;
+    for (const r of rawMatches) {
+      try {
+        const n = normalizeVBLineupMatch(r);
+        if (n.boxscoreComplete) complete.push(n);
+        else incomplete += 1;
+      } catch {
+        incomplete += 1;
+      }
+    }
+    complete.sort((a, b) => b.matchDate.localeCompare(a.matchDate));
+    return { normalizedMatches: complete, incompleteCount: incomplete };
   }, [rawMatches]);
 
   const availableLeagues = useMemo(() => {
@@ -205,7 +192,6 @@ export function VBLineupV2Panel() {
     return leagueMatches.filter((m) => m.week === weekFilter);
   }, [leagueMatches, weekFilter]);
 
-  // Dataset date range for Data Center metadata
   const datasetMeta = useMemo(() => {
     if (normalizedMatches.length === 0) {
       return { dateRange: "—", seasons: "—", weeksCount: 0 };
@@ -225,128 +211,67 @@ export function VBLineupV2Panel() {
     };
   }, [normalizedMatches]);
 
-  // Full-league player profiles (always includes full match logs for Last 5 Form & comparison)
-  const playerProfiles = useMemo<PlayerProfileSummary[]>(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        playerId: string;
-        name: string;
-        team: string;
-        position: Position;
-        setsTotal: number;
-        ratingSum: number;
-        covSum: number;
-        limitedCount: number;
-        ptsTotal: number;
-        blocksTotal: number;
-        acesTotal: number;
-        digsTotal: number;
-        logs: PlayerMatchLog[];
-      }
-    >();
+  // Phase 1: Team Analytics
+  const teamAnalytics = useMemo(
+    () => buildTeamAnalytics(leagueMatches, baseline),
+    [leagueMatches, baseline]
+  );
 
-    for (const m of leagueMatches) {
-      const sides = [
-        {
-          side: m.home,
-          opponent: m.away.name,
-          scoreLabel: `${m.homeSets}–${m.awaySets}`,
-        },
-        {
-          side: m.away,
-          opponent: m.home.name,
-          scoreLabel: `${m.awaySets}–${m.homeSets}`,
-        },
-      ];
-      for (const { side, opponent, scoreLabel } of sides) {
-        for (const p of side.players) {
-          if (!p.isActive || !p.position) continue;
-          const r = rateVBLineupPlayer(p, baseline);
-          const key = `${side.name}::${p.playerId}`;
-          let acc = map.get(key);
-          if (!acc) {
-            acc = {
-              key,
-              playerId: p.playerId,
-              name: p.name,
-              team: side.name,
-              position: p.position,
-              setsTotal: 0,
-              ratingSum: 0,
-              covSum: 0,
-              limitedCount: 0,
-              ptsTotal: 0,
-              blocksTotal: 0,
-              acesTotal: 0,
-              digsTotal: 0,
-              logs: [],
-            };
-            map.set(key, acc);
-          }
-          acc.setsTotal += p.setsPlayed ?? 0;
-          acc.ratingSum += r.exactRating;
-          acc.covSum += r.coverage;
-          if (r.limitedCoverage) acc.limitedCount++;
-          const pts = p.points ?? 0;
-          const blocks = p.blockPoints ?? 0;
-          const aces = p.aces ?? 0;
-          const digs = p.digs ?? 0;
-          acc.ptsTotal += pts;
-          acc.blocksTotal += blocks;
-          acc.acesTotal += aces;
-          acc.digsTotal += digs;
-          acc.logs.push({
-            matchId: m.matchId,
-            matchDate: m.matchDate,
-            week: m.week,
-            opponent,
-            scoreLabel,
-            setsPlayed: p.setsPlayed ?? 0,
-            exactRating: r.exactRating,
-            displayRating: r.displayRating,
-            coverage: r.coverage,
-            limitedCoverage: r.limitedCoverage,
-            pts,
-            blocks,
-            aces,
-            digs,
-          });
-        }
-      }
-    }
+  // Phase 2: Full-league Scouting Profiles
+  const scoutingProfiles = useMemo(
+    () => buildScoutingProfiles(leagueMatches, baseline),
+    [leagueMatches, baseline]
+  );
 
-    return Array.from(map.values())
-      .map((a) => {
-        const count = a.logs.length;
-        return {
-          key: a.key,
-          playerId: a.playerId,
-          name: a.name,
-          team: a.team,
-          position: a.position,
-          matches: count,
-          setsTotal: a.setsTotal,
-          avgRating: count > 0 ? a.ratingSum / count : 0,
-          avgCoverage: count > 0 ? a.covSum / count : 0,
-          isLimited: a.limitedCount > 0 || a.position === "S",
-          ptsPerMatch: count > 0 ? a.ptsTotal / count : 0,
-          blocksPerMatch: count > 0 ? a.blocksTotal / count : 0,
-          acesPerMatch: count > 0 ? a.acesTotal / count : 0,
-          digsPerMatch: count > 0 ? a.digsTotal / count : 0,
-          logs: a.logs,
-        };
-      })
-      .sort((a, b) => b.avgRating - a.avgRating);
-  }, [leagueMatches, baseline]);
+  // Scoped season aggregation (respects week filter on Season tab)
+  const seasonProfiles = useMemo(() => {
+    if (weekFilter === "ALL") return scoutingProfiles;
+    return buildScoutingProfiles(scopedMatches, baseline);
+  }, [weekFilter, scoutingProfiles, scopedMatches, baseline]);
 
-  const activeProfile = useMemo(() => {
-    if (!selectedProfileKey) return null;
-    return playerProfiles.find((p) => p.key === selectedProfileKey) ?? null;
-  }, [playerProfiles, selectedProfileKey]);
+  const qualifiedSeasonPlayers = useMemo(() => {
+    const effMin = scopedMatches.length < minMatches ? 1 : minMatches;
+    return seasonProfiles.filter((p) => p.matches >= effMin);
+  }, [seasonProfiles, minMatches, scopedMatches.length]);
 
-  // Dashboard scope: selected week, or latest available week when ALL is active
+  const filteredSeason = useMemo(() => {
+    return qualifiedSeasonPlayers.filter((p) =>
+      posFilter === "ALL" ? true : p.position === posFilter
+    );
+  }, [qualifiedSeasonPlayers, posFilter]);
+
+  const seasonMvp = useMemo(() => {
+    const eligible = qualifiedSeasonPlayers.filter((p) => !p.isLimited);
+    return eligible[0] ?? null;
+  }, [qualifiedSeasonPlayers]);
+
+  const seasonDreamTeam = useMemo(() => {
+    if (scopedMatches.length === 0) return [];
+    const pseudo: VBLineupRatedPlayer[] = qualifiedSeasonPlayers.map((p) => ({
+      playerId: p.playerId,
+      name: `${p.name} (${p.team})`,
+      jerseyNumber: 0,
+      position: p.position,
+      sourcePosition: p.position,
+      setsPlayed: p.setsTotal,
+      isActive: true,
+      engineVersion: VBLINEUP_ENGINE_VERSION,
+      baselineVersion: baseline.baselineVersion,
+      coverage: p.avgCoverage,
+      confidence: 1,
+      limitedCoverage: p.isLimited,
+      provisional: p.isProvisional,
+      provisionalReasons: p.isLimited ? ["Limited coverage"] : [],
+      rawZ: 0,
+      calibratedZ: 0,
+      exactRating: p.avgRating,
+      displayRating: Math.round(p.avgRating),
+      skills: {} as VBLineupRatedPlayer["skills"],
+    }));
+    return buildDreamTeamVBLineup(pseudo);
+  }, [scopedMatches.length, qualifiedSeasonPlayers, baseline]);
+
+  // Dashboard scope
   const dashboardWeek = useMemo<number | null>(() => {
     if (weekFilter !== "ALL") return weekFilter;
     return availableWeeks.length > 0 ? availableWeeks[0] : null;
@@ -442,184 +367,91 @@ export function VBLineupV2Panel() {
     return { home, away, all, mvp };
   }, [activeMatch, baseline]);
 
-  // Season aggregation (strictly excludes incomplete matches)
-  const seasonPlayers = useMemo<PlayerSeasonAgg[]>(() => {
-    const map = new Map<
-      string,
-      Omit<
-        PlayerSeasonAgg,
-        "avgRating" | "avgCoverage" | "isLimited" | "isProvisional"
-      >
-    >();
-
-    for (const m of scopedMatches) {
-      for (const side of [m.home, m.away]) {
-        for (const p of side.players) {
-          if (!p.isActive || !p.position) continue;
-          const r = rateVBLineupPlayer(p, baseline);
-          const key = `${side.name}::${p.playerId}`;
-          let acc = map.get(key);
-          if (!acc) {
-            acc = {
-              key,
-              playerId: p.playerId,
-              name: p.name,
-              team: side.name,
-              position: p.position,
-              matches: 0,
-              setsTotal: 0,
-              ratingSum: 0,
-              covSum: 0,
-              limitedCount: 0,
-              provisionalCount: 0,
-              ptsTotal: 0,
-              acesTotal: 0,
-              blocksTotal: 0,
-              digsTotal: 0,
-            };
-            map.set(key, acc);
-          }
-          acc.matches++;
-          acc.setsTotal += p.setsPlayed ?? 0;
-          acc.ratingSum += r.exactRating;
-          acc.covSum += r.coverage;
-          if (r.limitedCoverage) acc.limitedCount++;
-          if (r.provisional) acc.provisionalCount++;
-          acc.ptsTotal += p.points ?? 0;
-          acc.acesTotal += p.aces ?? 0;
-          acc.blocksTotal += p.blockPoints ?? 0;
-          acc.digsTotal += p.digs ?? 0;
-        }
-      }
-    }
-
-    return Array.from(map.values())
-      .map((a) => ({
-        ...a,
-        avgRating: a.matches > 0 ? a.ratingSum / a.matches : 0,
-        avgCoverage: a.matches > 0 ? a.covSum / a.matches : 0,
-        isLimited: a.limitedCount > 0 || a.position === "S",
-        isProvisional: a.provisionalCount > 0 || a.position === "S",
-      }))
-      .sort((a, b) => b.avgRating - a.avgRating);
-  }, [scopedMatches, baseline]);
-
-  const qualifiedSeasonPlayers = useMemo(() => {
-    const effMin = scopedMatches.length < minMatches ? 1 : minMatches;
-    return seasonPlayers.filter((p) => p.matches >= effMin);
-  }, [seasonPlayers, minMatches, scopedMatches.length]);
-
-  const filteredSeason = useMemo(() => {
-    return qualifiedSeasonPlayers.filter((p) =>
-      posFilter === "ALL" ? true : p.position === posFilter
-    );
-  }, [qualifiedSeasonPlayers, posFilter]);
-
-  const filteredDirectoryPlayers = useMemo(() => {
-    const q = playerQuery.trim().toLocaleLowerCase("tr-TR");
-    return seasonPlayers.filter((p) => {
-      if (posFilter !== "ALL" && p.position !== posFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLocaleLowerCase("tr-TR").includes(q) ||
-        p.team.toLocaleLowerCase("tr-TR").includes(q)
-      );
-    });
-  }, [seasonPlayers, posFilter, playerQuery]);
-
-  const seasonMvp = useMemo(() => {
-    const eligible = qualifiedSeasonPlayers.filter((p) => !p.isLimited);
-    return eligible[0] ?? null;
-  }, [qualifiedSeasonPlayers]);
-
-  const seasonDreamTeam = useMemo(() => {
-    if (scopedMatches.length === 0) return [];
-    const pseudo: VBLineupRatedPlayer[] = qualifiedSeasonPlayers.map((p) => ({
-      playerId: p.playerId,
-      name: `${p.name} (${p.team})`,
-      jerseyNumber: 0,
-      position: p.position,
-      sourcePosition: p.position,
-      setsPlayed: p.setsTotal,
-      isActive: true,
-      engineVersion: VBLINEUP_ENGINE_VERSION,
-      baselineVersion: baseline.baselineVersion,
-      coverage: p.avgCoverage,
-      confidence: 1,
-      limitedCoverage: p.isLimited,
-      provisional: p.isProvisional,
-      provisionalReasons: p.isLimited ? ["Limited coverage"] : [],
-      rawZ: 0,
-      calibratedZ: 0,
-      exactRating: p.avgRating,
-      displayRating: Math.round(p.avgRating),
-      skills: {} as VBLineupRatedPlayer["skills"],
-    }));
-    return buildDreamTeamVBLineup(pseudo);
-  }, [scopedMatches.length, qualifiedSeasonPlayers, baseline]);
-
-  const handleImportMatches = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as unknown;
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed &&
-            typeof parsed === "object" &&
-            Array.isArray((parsed as { matches?: unknown[] }).matches)
-          ? (parsed as { matches: unknown[] }).matches
-          : [];
-      const valid = list.filter(isVBLineupMatch);
-      if (valid.length === 0) {
-        setErrorMsg(
-          "Dosyada geçerli vblineup-boxscore-0.1 maç verisi bulunamadı."
-        );
-        return;
-      }
-      await dbSaveVBLineupDataset(valid);
-      setRawMatches(valid);
-      setSelectedMatchId(valid[0].match_id);
-      setStatusMsg(`${valid.length} maç yerel olarak IndexedDB'ye kaydedildi.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Dosya okunamadı.");
+  // Persistence Handlers
+  const handleCommitMatches = async (
+    nextMatches: VBLineupMatchRaw[],
+    meta: DataCenterMeta
+  ) => {
+    await Promise.all([
+      dbSaveVBLineupDataset(nextMatches),
+      dbSaveDataCenterMeta(meta),
+    ]);
+    setRawMatches(nextMatches);
+    setDcMeta(meta);
+    if (!selectedMatchId && nextMatches.length > 0) {
+      setSelectedMatchId(nextMatches[0].match_id);
     }
   };
 
-  const handleImportBaseline = async (file: File) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as VBLineupBaseline;
-      if (!parsed?.baselineVersion || !parsed?.skills || !parsed?.roleZShift) {
-        setErrorMsg("Geçersiz baseline JSON formatı.");
-        return;
-      }
-      await dbSaveVBLineupBaseline(parsed);
-      setBaseline(parsed);
-      setStatusMsg(
-        `Baseline yüklendi: ${parsed.baselineVersion} (${parsed.calibrationMatches} maç)`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Baseline okunamadı.");
-    }
+  const handleCommitBaseline = async (next: VBLineupBaseline) => {
+    await dbSaveVBLineupBaseline(next);
+    setBaseline(next);
   };
 
-  const handleClearLocal = async () => {
+  const handleRestoreBackup = async (params: {
+    matches: VBLineupMatchRaw[];
+    baseline: VBLineupBaseline | null;
+    watchlist: Record<string, WatchlistItem>;
+    meta: DataCenterMeta;
+  }) => {
+    await Promise.all([
+      dbSaveVBLineupDataset(params.matches),
+      dbSaveVBLineupBaseline(params.baseline),
+      dbSaveWatchlist(params.watchlist),
+      dbSaveDataCenterMeta(params.meta),
+    ]);
+    setRawMatches(params.matches);
+    setBaseline(params.baseline ?? VBLINEUP_FALLBACK_BASELINE);
+    setWatchlist(params.watchlist);
+    setDcMeta(params.meta);
+  };
+
+  const handleClearAll = async () => {
     await Promise.all([
       dbSaveVBLineupDataset([]),
       dbSaveVBLineupBaseline(null),
+      dbSaveDataCenterMeta(null),
     ]);
     setRawMatches([]);
     setBaseline(VBLINEUP_FALLBACK_BASELINE);
+    setDcMeta(null);
     setSelectedMatchId("");
     setSelectedProfileKey(null);
     setDrawerSel(null);
     setLeagueFilter("ALL");
     setWeekFilter("ALL");
-    setStatusMsg("Yerel maç verisi ve baseline temizlendi.");
+  };
+
+  const handleToggleWatchlist = (playerKey: string) => {
+    setWatchlist((prev) => {
+      const next = { ...prev };
+      if (next[playerKey]) {
+        delete next[playerKey];
+      } else {
+        next[playerKey] = {
+          playerKey,
+          note: "",
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      void dbSaveWatchlist(next);
+      return next;
+    });
+  };
+
+  const handleUpdateWatchlistNote = (playerKey: string, note: string) => {
+    setWatchlist((prev) => {
+      const next = {
+        ...prev,
+        [playerKey]: {
+          playerKey,
+          note,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      void dbSaveWatchlist(next);
+      return next;
+    });
   };
 
   const openMatch = (matchId: string) => {
@@ -632,6 +464,29 @@ export function VBLineupV2Panel() {
     setSelectedProfileKey(`${teamName}::${playerId}`);
     setActiveTab("players");
   };
+
+  const renderEmptyState = () => (
+    <div className="flex flex-col items-center justify-center py-16 sm:py-24 px-4 text-center">
+      <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-emerald-400 mb-4">
+        <Database className="w-6 h-6" />
+      </div>
+      <h2 className="text-base font-bold text-zinc-100">
+        Yerel maç verisi bulunamadı
+      </h2>
+      <p className="text-xs text-zinc-400 max-w-sm mt-1.5 leading-relaxed">
+        Analize başlamak için yerel maç ve kalibrasyon dosyalarınızı Ayarlar
+        içindeki Veri Merkezi&apos;nden içe aktarın.
+      </p>
+      <button
+        type="button"
+        onClick={() => setActiveTab("settings")}
+        className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer shadow-lg shadow-emerald-500/15"
+      >
+        <Upload className="w-4 h-4" />
+        İçe Aktar
+      </button>
+    </div>
+  );
 
   const renderCompactTeamTable = (
     title: string,
@@ -741,199 +596,6 @@ export function VBLineupV2Panel() {
     );
   };
 
-  const renderEmptyState = () => (
-    <div className="flex flex-col items-center justify-center py-16 sm:py-24 px-4 text-center">
-      <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-emerald-400 mb-4">
-        <Database className="w-6 h-6" />
-      </div>
-      <h2 className="text-base font-bold text-zinc-100">
-        Yerel maç verisi bulunamadı
-      </h2>
-      <p className="text-xs text-zinc-400 max-w-sm mt-1.5 leading-relaxed">
-        Analize başlamak için yerel maç ve kalibrasyon dosyalarınızı Ayarlar
-        içindeki Veri Merkezi&apos;nden içe aktarın.
-      </p>
-      <button
-        type="button"
-        onClick={() => setActiveTab("settings")}
-        className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer shadow-lg shadow-emerald-500/15"
-      >
-        <Upload className="w-4 h-4" />
-        İçe Aktar
-      </button>
-    </div>
-  );
-
-  const renderDataCenter = () => (
-    <div className="space-y-4 max-w-3xl mx-auto">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div>
-          <h2 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
-            <Database className="w-4 h-4 text-cyan-400" />
-            Veri Merkezi
-          </h2>
-          <p className="text-[11px] text-zinc-400 mt-0.5">
-            Veriler yalnızca tarayıcınızda (IndexedDB) saklanır; depoya veya
-            GitHub Pages&apos;e gömülmez.
-          </p>
-        </div>
-        <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-zinc-900 text-zinc-300 border border-zinc-800">
-          {VBLINEUP_ENGINE_VERSION}
-        </span>
-      </div>
-
-      {statusMsg && (
-        <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3.5 py-2.5">
-          {statusMsg}
-        </div>
-      )}
-      {errorMsg && (
-        <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          {errorMsg}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <section className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-4 flex flex-col justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-zinc-100">
-                Maç Veri Seti
-              </span>
-              <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  normalizedMatches.length > 0
-                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                    : "bg-zinc-800 text-zinc-400 border-zinc-700"
-                }`}
-              >
-                {normalizedMatches.length} maç
-              </span>
-            </div>
-            <dl className="space-y-1 text-[11px] font-mono">
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Sezon</dt>
-                <dd className="text-zinc-200 truncate">{datasetMeta.seasons}</dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Tarih aralığı</dt>
-                <dd className="text-zinc-200 truncate">
-                  {datasetMeta.dateRange}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Hafta sayısı</dt>
-                <dd className="text-zinc-200">{datasetMeta.weeksCount}</dd>
-              </div>
-            </dl>
-          </div>
-          <button
-            type="button"
-            onClick={() => matchFileRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold border border-emerald-500/35 transition-colors cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            matches.json Yükle ({normalizedMatches.length})
-          </button>
-        </section>
-
-        <section className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-4 flex flex-col justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-zinc-100">
-                Kalibrasyon Baseline
-              </span>
-              <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  baseline.calibrated
-                    ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                    : "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                }`}
-              >
-                {baseline.calibrated ? "Kalibre" : "Prior"}
-              </span>
-            </div>
-            <dl className="space-y-1 text-[11px] font-mono">
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Sürüm</dt>
-                <dd className="text-zinc-200 truncate">
-                  {baseline.baselineVersion}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Kalibrasyon</dt>
-                <dd className="text-zinc-200">
-                  {baseline.calibrated
-                    ? `${baseline.calibrationMatches} maç`
-                    : "eğitilmemiş prior"}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">Motor</dt>
-                <dd className="text-zinc-200 truncate">
-                  {VBLINEUP_ENGINE_VERSION}
-                </dd>
-              </div>
-            </dl>
-          </div>
-          <button
-            type="button"
-            onClick={() => baselineFileRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-semibold border border-cyan-500/35 transition-colors cursor-pointer"
-          >
-            <FileJson className="w-3.5 h-3.5" />
-            baseline.json Yükle
-          </button>
-        </section>
-      </div>
-
-      <input
-        ref={matchFileRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleImportMatches(f);
-          e.target.value = "";
-        }}
-      />
-      <input
-        ref={baselineFileRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleImportBaseline(f);
-          e.target.value = "";
-        }}
-      />
-
-      {(normalizedMatches.length > 0 || baseline.calibrated) && (
-        <section className="rounded-xl bg-zinc-900/50 border border-rose-500/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-xs font-semibold text-zinc-200">
-              Yerel Depolamayı Temizle
-            </h3>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              Tarayıcıdaki kayıtlı maçları ve baseline dosyasını kaldırır.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleClearLocal()}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-semibold border border-rose-500/30 transition-colors shrink-0 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Temizle
-          </button>
-        </section>
-      )}
-    </div>
-  );
-
   const renderDashboard = () => {
     const scopeLabel =
       weekFilter === "ALL" && dashboardWeek !== null
@@ -953,20 +615,16 @@ export function VBLineupV2Panel() {
               {dashboardMatches.length} maç
             </span>
           </div>
-          <span
-            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 ${
-              baseline.calibrated
-                ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
-                : "bg-amber-500/10 text-amber-300 border-amber-500/25"
-            }`}
+          <button
+            type="button"
+            onClick={() => setActiveTab("reports")}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
           >
-            {baseline.calibrated
-              ? `${baseline.baselineVersion}`
-              : "eğitilmemiş prior"}
-          </span>
+            <FileText className="w-3.5 h-3.5" />
+            Haftalık Raporu Aç →
+          </button>
         </div>
 
-        {/* Hero Row */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
           <section className="lg:col-span-2 rounded-xl bg-gradient-to-br from-emerald-950/45 via-zinc-900/90 to-zinc-900 border border-emerald-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-2 min-w-0">
@@ -985,7 +643,7 @@ export function VBLineupV2Panel() {
                           dashboardSummary.mvpRef!.player.playerId
                         )
                       }
-                      className="text-lg font-bold text-white hover:text-emerald-300 leading-tight transition-colors cursor-pointer text-left"
+                      className="text-lg font-bold text-white hover:text-emerald-300 leading-tight cursor-pointer text-left"
                     >
                       {dashboardSummary.mvpRef.player.name}
                     </button>
@@ -1039,8 +697,7 @@ export function VBLineupV2Panel() {
                   onClick={() => openMatch(dashboardSummary.mvpRef!.matchId)}
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 hover:text-emerald-200 cursor-pointer"
                 >
-                  Maçı aç
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  Maçı aç <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
@@ -1090,7 +747,7 @@ export function VBLineupV2Panel() {
               En İyi 7
             </h3>
             <span className="text-[10px] text-zinc-500">
-              Sınırlı kapsamlı ve Pasör slotları Geçici etiketli
+              Pasör ve sınırlı kapsam slotları Geçici etiketli
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
@@ -1152,7 +809,7 @@ export function VBLineupV2Panel() {
                 }}
                 className="text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
               >
-                Tüm oyuncular →
+                Oyuncular →
               </button>
             </div>
             <div className="divide-y divide-zinc-800/60">
@@ -1161,7 +818,7 @@ export function VBLineupV2Panel() {
                   key={`${h.matchId}-${h.player.playerId}`}
                   type="button"
                   onClick={() => openProfile(h.team, h.player.playerId)}
-                  className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-zinc-800/40 transition-colors text-left cursor-pointer"
+                  className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-zinc-800/40 text-left cursor-pointer"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -1169,7 +826,7 @@ export function VBLineupV2Panel() {
                         {h.player.name}
                       </span>
                       {h.player.limitedCoverage && (
-                        <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 shrink-0">
+                        <span className="text-[9px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 shrink-0">
                           Geçici
                         </span>
                       )}
@@ -1221,12 +878,12 @@ export function VBLineupV2Panel() {
                   key={m.matchId}
                   type="button"
                   onClick={() => openMatch(m.matchId)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-zinc-800/40 transition-colors text-left cursor-pointer"
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-zinc-800/40 text-left cursor-pointer"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-zinc-100 truncate">
-                      {m.home.name}{" "}
-                      <span className="text-zinc-500">vs</span> {m.away.name}
+                      {m.home.name} <span className="text-zinc-500">vs</span>{" "}
+                      {m.away.name}
                     </div>
                     <div className="text-[10px] text-zinc-500 font-mono">
                       {m.matchDate}
@@ -1252,7 +909,6 @@ export function VBLineupV2Panel() {
     if (!activeMatch || !ratedActiveMatch) return renderEmptyState();
     return (
       <div className="space-y-3 min-w-0">
-        {/* Compact Match Control & Score Header */}
         <div className="rounded-xl bg-zinc-900/75 border border-zinc-800 p-3 flex flex-col gap-2.5 overflow-hidden min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
             <select
@@ -1309,7 +965,6 @@ export function VBLineupV2Panel() {
           </div>
         </div>
 
-        {/* Compact Side-by-Side Team Tables */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start min-w-0">
           {renderCompactTeamTable(
             activeMatch.home.name,
@@ -1326,125 +981,12 @@ export function VBLineupV2Panel() {
             activeMatch.matchDate
           )}
         </div>
-
-        <p className="text-[11px] text-zinc-500">
-          Oyuncuya dokunarak puan detay çekmecesini (5 beceri katkısı, z,
-          kapsam, güven) ve oyuncu profilini açabilirsiniz.
-        </p>
-      </div>
-    );
-  };
-
-  const renderPlayers = () => {
-    if (activeProfile) {
-      return (
-        <PlayerProfileView
-          player={activeProfile}
-          allPlayers={playerProfiles}
-          onBack={() => setSelectedProfileKey(null)}
-          onOpenMatch={openMatch}
-        />
-      );
-    }
-
-    return (
-      <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="relative flex-1 sm:max-w-xs">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={playerQuery}
-              onChange={(e) => setPlayerQuery(e.target.value)}
-              placeholder="Oyuncu veya takım ara..."
-              aria-label="Oyuncu veya takım ara"
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-cyan-500/50"
-            />
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {(["ALL", "OH", "OPP", "MB", "S", "L"] as const).map((pf) => (
-              <button
-                key={pf}
-                type="button"
-                onClick={() => setPosFilter(pf)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer ${
-                  posFilter === pf
-                    ? "bg-zinc-800 text-cyan-300 border-cyan-500/40"
-                    : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
-                }`}
-              >
-                {pf === "ALL" ? "Tümü" : pf}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500">
-                <th className="py-2 pl-3.5 pr-2">Oyuncu</th>
-                <th className="py-2 px-2 text-center">Poz.</th>
-                <th className="py-2 px-2 text-center">Maç (Set)</th>
-                <th className="py-2 px-2 text-right">Kapsam</th>
-                <th className="py-2 pl-2 pr-3.5 text-right">Ort. Puan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800/50">
-              {filteredDirectoryPlayers.map((p) => (
-                <tr
-                  key={p.key}
-                  onClick={() => setSelectedProfileKey(p.key)}
-                  className="hover:bg-zinc-800/50 cursor-pointer transition-colors"
-                >
-                  <td className="py-2 pl-3.5 pr-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-zinc-100">
-                        {p.name}
-                      </span>
-                      {p.isLimited && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                          Geçici
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-zinc-400">{p.team}</div>
-                  </td>
-                  <td className="py-2 px-2 text-center">
-                    <span
-                      className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${getPositionBadgeClasses(
-                        p.position
-                      )}`}
-                    >
-                      {p.position}
-                    </span>
-                  </td>
-                  <td className="py-2 px-2 text-center font-mono text-xs text-zinc-300">
-                    {p.matches} ({p.setsTotal})
-                  </td>
-                  <td className="py-2 px-2 text-right font-mono text-[11px] text-zinc-400">
-                    %{Math.round(p.avgCoverage * 100)}
-                  </td>
-                  <td className="py-2 pl-2 pr-3.5 text-right">
-                    <span
-                      className={`inline-flex px-2 py-0.5 rounded-lg border font-mono text-xs font-bold ${getRatingBadgeClasses(
-                        Math.round(p.avgRating)
-                      )}`}
-                    >
-                      {p.avgRating.toFixed(2)}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
     );
   };
 
   const renderSeason = () => (
-    <div className="space-y-3">
+    <div className="space-y-3 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800 self-start">
           <button
@@ -1651,19 +1193,19 @@ export function VBLineupV2Panel() {
     <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-x-hidden">
       {/* Compact Sticky Top Bar */}
       <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={() => {
               setSelectedProfileKey(null);
               setActiveTab("dashboard");
             }}
-            className="flex items-center gap-2 shrink-0 cursor-pointer"
+            className="flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center shadow-md shadow-emerald-500/15">
               <Activity className="w-4 h-4 text-zinc-950 stroke-[2.5]" />
             </div>
-            <span className="text-sm font-bold tracking-tight text-white">
+            <span className="text-sm font-bold tracking-tight text-white hidden sm:inline">
               Volley<span className="text-emerald-400">Rate</span>
             </span>
           </button>
@@ -1676,7 +1218,7 @@ export function VBLineupV2Panel() {
                 setWeekFilter("ALL");
               }}
               aria-label="Lig seçici"
-              className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-medium text-zinc-200 max-w-[130px] sm:max-w-[200px] truncate cursor-pointer"
+              className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-medium text-zinc-200 max-w-[110px] sm:max-w-[180px] truncate cursor-pointer"
             >
               <option value="ALL">
                 {availableLeagues.length === 1
@@ -1700,7 +1242,7 @@ export function VBLineupV2Panel() {
               }
               aria-label="Hafta seçici"
               disabled={availableWeeks.length === 0}
-              className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 max-w-[108px] sm:max-w-[140px] cursor-pointer disabled:opacity-50"
+              className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 max-w-[96px] sm:max-w-[130px] cursor-pointer disabled:opacity-50"
             >
               <option value="ALL">Tüm Haftalar</option>
               {availableWeeks.map((w) => (
@@ -1709,6 +1251,34 @@ export function VBLineupV2Panel() {
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("reports")}
+              aria-label="Haftalık Rapor"
+              title="Haftalık Rapor"
+              className={`p-2 rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                activeTab === "reports"
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              <FileText className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("settings")}
+              aria-label="Ayarlar ve Veri Merkezi"
+              title="Ayarlar / Veri Merkezi"
+              className={`p-2 rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                activeTab === "settings"
+                  ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </header>
@@ -1720,21 +1290,60 @@ export function VBLineupV2Panel() {
             Yerel veri yükleniyor...
           </div>
         ) : activeTab === "settings" ? (
-          renderDataCenter()
+          <DataCenterView
+            rawMatches={rawMatches}
+            completeCount={normalizedMatches.length}
+            incompleteCount={incompleteCount}
+            datasetMeta={datasetMeta}
+            baseline={baseline}
+            watchlist={watchlist}
+            dcMeta={dcMeta}
+            onCommitMatches={handleCommitMatches}
+            onCommitBaseline={handleCommitBaseline}
+            onRestoreBackup={handleRestoreBackup}
+            onClearAll={handleClearAll}
+          />
         ) : normalizedMatches.length === 0 ? (
           renderEmptyState()
         ) : activeTab === "dashboard" ? (
           renderDashboard()
         ) : activeTab === "matches" ? (
           renderMatches()
+        ) : activeTab === "teams" ? (
+          <TeamsView
+            teams={teamAnalytics.teams}
+            leagueAvg={teamAnalytics.leagueAvg}
+            allMatches={leagueMatches}
+            onOpenMatch={openMatch}
+            onOpenPlayer={openProfile}
+          />
         ) : activeTab === "players" ? (
-          renderPlayers()
+          <PlayersExplorer
+            players={scoutingProfiles}
+            watchlist={watchlist}
+            onToggleWatchlist={handleToggleWatchlist}
+            onUpdateWatchlistNote={handleUpdateWatchlistNote}
+            selectedProfileKey={selectedProfileKey}
+            onSelectProfile={setSelectedProfileKey}
+            onOpenMatch={openMatch}
+          />
+        ) : activeTab === "reports" ? (
+          <WeeklyReportView
+            allMatches={leagueMatches}
+            availableWeeks={availableWeeks}
+            selectedWeek={weekFilter === "ALL" ? null : weekFilter}
+            onSelectWeek={(w) => setWeekFilter(w)}
+            baseline={baseline}
+            scoutingProfiles={scoutingProfiles}
+            onOpenMatch={openMatch}
+            onOpenPlayer={openProfile}
+          />
         ) : (
           renderSeason()
         )}
       </main>
 
-      {/* Phase 2: Rating Detail Drawer */}
+      {/* Rating Detail Drawer */}
       <RatingDetailDrawer
         open={drawerSel !== null}
         onClose={() => setDrawerSel(null)}
@@ -1746,13 +1355,13 @@ export function VBLineupV2Panel() {
         onOpenProfile={openProfile}
       />
 
-      {/* Fixed Bottom Navigation Shell */}
+      {/* Fixed Bottom Navigation Shell (5 crisp items) */}
       <nav
         aria-label="Ana navigasyon"
         className="fixed bottom-0 inset-x-0 z-30 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur-md"
       >
         <div className="max-w-3xl mx-auto grid grid-cols-5 h-16">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          {BOTTOM_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
