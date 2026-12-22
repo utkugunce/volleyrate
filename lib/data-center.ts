@@ -1,8 +1,10 @@
 import { DataCenterMeta, WatchlistItem } from "./db";
+import { LiberoEnrichmentFile } from "./libero-comparison";
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
 } from "./rating-router";
+import { NextGenBaseline } from "./scoring-nextgen-pilot";
 import { VBLineupBaseline } from "./scoring-vblineup-v2";
 import { Position } from "./types";
 import {
@@ -117,6 +119,8 @@ export interface VolleyRateBundleV1 {
   baseline: VBLineupBaseline | null;
   setterEnrichment: SetterEnrichmentFile | null;
   setterBaseline: SetterFrozenBaselineBundle | null;
+  liberoEnrichment?: LiberoEnrichmentFile | null;
+  liberoBaseline?: NextGenBaseline | null;
 }
 
 /**
@@ -142,6 +146,8 @@ export interface VolleyRateV3BackupPayload {
   baseline: VBLineupBaseline | null;
   setterEnrichment: SetterEnrichmentFile | null;
   setterBaseline: SetterFrozenBaselineBundle | null;
+  liberoEnrichment?: LiberoEnrichmentFile | null;
+  liberoBaseline?: NextGenBaseline | null;
   watchlist: Record<string, WatchlistItem>;
   playerOverrides: Record<string, Position>;
   preferences: VolleyRatePreferences | null;
@@ -466,6 +472,8 @@ export interface StagedImportPlan {
   kindSummary: "bundle" | "backup" | "standalone" | "mixed";
   matchesMerge: IncrementalMergeResult | null;
   setterMerge: SetterMergeResult | null;
+  liberoEnrichmentToSave: LiberoEnrichmentFile | null;
+  liberoBaselineToSave: NextGenBaseline | null;
   baselineV2Change: StagedBaselineChange<VBLineupBaseline> | null;
   setterBaselineChange: StagedBaselineChange<SetterFrozenBaselineBundle> | null;
   watchlistToMerge: Record<string, WatchlistItem> | null;
@@ -493,6 +501,8 @@ export function classifyAndPlanImportFiles(params: {
   let baselineV2Change: StagedBaselineChange<VBLineupBaseline> | null = null;
   let setterBaselineChange: StagedBaselineChange<SetterFrozenBaselineBundle> | null =
     null;
+  let liberoEnrichmentToSave: LiberoEnrichmentFile | null = null;
+  let liberoBaselineToSave: NextGenBaseline | null = null;
   let watchlistToMerge: Record<string, WatchlistItem> | null = null;
   let overridesToMerge: Record<string, Position> | null = null;
   let preferencesToRestore: VolleyRatePreferences | null = null;
@@ -587,6 +597,12 @@ export function classifyAndPlanImportFiles(params: {
       }
       if (isValidSetterBaseline(b.setterBaseline)) {
         stageSetterBaseline(b.setterBaseline, fileName);
+      }
+      if (b.liberoEnrichment && typeof b.liberoEnrichment === "object" && b.liberoEnrichment.rows) {
+        liberoEnrichmentToSave = b.liberoEnrichment;
+      }
+      if (b.liberoBaseline && typeof b.liberoBaseline === "object" && b.liberoBaseline.baselineVersion) {
+        liberoBaselineToSave = b.liberoBaseline;
       }
       files.push({
         fileName,
@@ -759,6 +775,8 @@ export function classifyAndPlanImportFiles(params: {
     kindSummary,
     matchesMerge,
     setterMerge,
+    liberoEnrichmentToSave,
+    liberoBaselineToSave,
     baselineV2Change,
     setterBaselineChange,
     watchlistToMerge,

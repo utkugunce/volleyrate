@@ -29,6 +29,7 @@ if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
 import build_bundle  # noqa: E402
+import libero_profile_import as lpi  # noqa: E402
 import setter_profile_import as spi  # noqa: E402
 import vblineup_import as vbi  # noqa: E402
 
@@ -378,6 +379,94 @@ def run_update(
         ):
             updated_enrichment = rebuild_enrichment_from_cache(setter_meta, cache_dir)
             build_bundle.atomic_write_json(root / "setter_profiles.json", updated_enrichment)
+
+        # 2b. Targeted incremental libero refresh (only new-match liberos or missing rows)
+        libero_cache_dir = root / "libero_cache"
+        libero_cache_dir.mkdir(parents=True, exist_ok=True)
+        existing_libero = build_bundle.load_json_if_exists(root / "libero_profiles.json")
+        existing_lib_rows = (
+            existing_libero.get("rows", {}) if isinstance(existing_libero, dict) else {}
+        )
+        libero_meta: dict[str, dict] = {}
+        for m in records:
+            mid = m["match_id"]
+            for t in m.get("teams", []):
+                for pl in t.get("players", []):
+                    if pl.get("position") == "L" and (pl.get("sets_played") or 0) > 0:
+                        pid = pl["player_id"]
+                        e = libero_meta.setdefault(
+                            pid,
+                            {"player_id": pid, "name": pl.get("name", pid), "team": t.get("name", ""), "expected_match_ids": set()},
+                        )
+                        e["expected_match_ids"].add(mid)
+        lib_to_refresh = {
+            pid
+            for pid, meta in libero_meta.items()
+            if (new_match_ids and (meta["expected_match_ids"] & new_match_ids))
+            or any(f"{pid}::{mid}" not in existing_lib_rows for mid in meta["expected_match_ids"])
+            or not (libero_cache_dir / f"{pid}.html").exists()
+        }
+        refreshed_liberos: list[str] = []
+        if not no_network and lib_to_refresh:
+            lclient = lpi.PoliteClient(delay)
+            for pid in sorted(lib_to_refresh):
+                url = f"{lpi.ORIGIN}{lpi.SEASON_PATH}/players/{pid}"
+                try:
+                    html = lclient.get(url)
+                    lpi.parse_libero_profile(html, pid, url)
+                    atomic_write_text(libero_cache_dir / f"{pid}.html", html)
+                    refreshed_liberos.append(pid)
+                except (HTTPError, PermissionError, TimeoutError, ValueError, OSError) as exc:
+                    msg = f"Libero yenileme hatası ({pid}): {exc}"
+                    _append_log(log_path, f"WARN: {msg}")
+                    partial_errors.append(msg)
+                    if isinstance(exc, PermissionError) or (isinstance(exc, HTTPError) and exc.code in (403, 429)):
+                        break
+        if (refreshed_liberos or new_matches_count > 0 or existing_libero is None) and any(
+            libero_cache_dir.glob("*.html")
+        ):
+            lib_profiles: dict = {}
+            lib_rows: dict = {}
+            lib_exp = 0
+            lib_mat = 0
+            lib_clean = 0
+            for pid, meta in sorted(libero_meta.items()):
+                url = f"{lpi.ORIGIN}{lpi.SEASON_PATH}/players/{pid}"
+                cf = libero_cache_dir / f"{pid}.html"
+                exp_ids = meta["expected_match_ids"]
+                lib_exp += len(exp_ids)
+                if not cf.exists():
+                    continue
+                parsed = lpi.parse_libero_profile(cf.read_text(encoding="utf-8"), pid, url)
+                by_mid = {r["match_id"]: r for r in parsed["match_rows"]}
+                lib_profiles[pid] = {
+                    "player_id": pid,
+                    "name": meta["name"],
+                    "team": meta["team"],
+                    "profile_url": url,
+                    "season_summary": parsed["season_summary"],
+                    "lag_missing_match_ids": sorted(exp_ids - set(by_mid.keys())),
+                }
+                for mid in sorted(exp_ids):
+                    if mid in by_mid:
+                        lib_rows[f"{pid}::{mid}"] = by_mid[mid]
+                        lib_mat += 1
+                        if by_mid[mid].get("reception_clean_pct") is not None:
+                            lib_clean += 1
+            build_bundle.atomic_write_json(
+                root / "libero_profiles.json",
+                {
+                    "schema_version": "vblineup-libero-enrichment-0.1",
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                    "liberos_count": len(lib_profiles),
+                    "expected_libero_match_rows": lib_exp,
+                    "matched_libero_match_rows": lib_mat,
+                    "clean_pct_present_rows": lib_clean,
+                    "coverage_pct": round((lib_mat / lib_exp) * 100, 1) if lib_exp else 0,
+                    "profiles": lib_profiles,
+                    "rows": lib_rows,
+                },
+            )
 
         # 3. Atomically build `volleyrate-bundle.json` (baselines strictly read-only)
         bundle_path, bundle_payload = build_bundle.write_bundle_from_dir(root)

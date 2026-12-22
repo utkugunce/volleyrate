@@ -16,6 +16,8 @@ const META_WATCHLIST_KEY = "vblineup_watchlist_v1";
 const META_DATA_CENTER_KEY = "vblineup_datacenter_meta_v1";
 const META_SETTER_ENRICHMENT_KEY = "vblineup_setter_enrichment_v1";
 const META_SETTER_BASELINE_KEY = "vblineup_setter_baseline_v1";
+const META_LIBERO_ENRICHMENT_KEY = "vblineup_libero_enrichment_v1";
+const META_LIBERO_BASELINE_KEY = "vblineup_libero_baseline_v1";
 
 export interface WatchlistItem {
   playerKey: string;
@@ -421,6 +423,56 @@ export async function dbSaveSetterBaseline<T = unknown>(
   try {
     const db = await openDB();
     await setMeta(db, META_SETTER_BASELINE_KEY, data);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadLiberoEnrichment<T = unknown>(): Promise<T | null> {
+  if (!isIndexedDBAvailable()) return null;
+  try {
+    const db = await openDB();
+    const saved = await getMeta<T>(db, META_LIBERO_ENRICHMENT_KEY);
+    db.close();
+    return saved && typeof saved === "object" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function dbSaveLiberoEnrichment<T = unknown>(
+  data: T | null
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_LIBERO_ENRICHMENT_KEY, data);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadLiberoBaseline<T = unknown>(): Promise<T | null> {
+  if (!isIndexedDBAvailable()) return null;
+  try {
+    const db = await openDB();
+    const saved = await getMeta<T>(db, META_LIBERO_BASELINE_KEY);
+    db.close();
+    return saved && typeof saved === "object" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function dbSaveLiberoBaseline<T = unknown>(
+  data: T | null
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_LIBERO_BASELINE_KEY, data);
     db.close();
   } catch {
     // Ignore IDB errors

@@ -28,6 +28,8 @@ import {
 import {
   DataCenterMeta,
   dbLoadDataCenterMeta,
+  dbLoadLiberoBaseline,
+  dbLoadLiberoEnrichment,
   dbLoadPlayerOverrides,
   dbLoadSetterBaseline,
   dbLoadSetterEnrichment,
@@ -35,6 +37,8 @@ import {
   dbLoadVBLineupDataset,
   dbLoadWatchlist,
   dbSaveDataCenterMeta,
+  dbSaveLiberoBaseline,
+  dbSaveLiberoEnrichment,
   dbSavePlayerOverrides,
   dbSaveSetterBaseline,
   dbSaveSetterEnrichment,
@@ -96,6 +100,9 @@ import { CourtSlot, VolleyballCourt } from "./VolleyballCourt";
 import { WeeklyReportView } from "./WeeklyReportView";
 import { TacticalAnalyticsView } from "./TacticalAnalyticsView";
 import { OpponentAdjustedView } from "./OpponentAdjustedView";
+import { LiberoPilotView } from "./LiberoPilotView";
+import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
+import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
 
 type NavTab =
   | "dashboard"
@@ -104,6 +111,7 @@ type NavTab =
   | "players"
   | "tactical"
   | "oppadj"
+  | "liberopilot"
   | "season"
   | "reports"
   | "settings";
@@ -142,6 +150,7 @@ const SIDEBAR_NAV_ITEMS: Array<{
   { id: "players", label: "Oyuncular", icon: Users },
   { id: "tactical", label: "Taktik", icon: Activity },
   { id: "oppadj", label: "Rakip-Düz.", icon: Scale },
+  { id: "liberopilot", label: "Libero v1", icon: Sparkles },
   { id: "season", label: "Sezon", icon: BarChart3 },
   { id: "reports", label: "Haftalık Rapor", icon: FileText },
   { id: "settings", label: "Veri Merkezi", icon: Database },
@@ -163,6 +172,10 @@ export function VBLineupV2Panel() {
     useState<SetterEnrichmentFile | null>(null);
   const [setterBaseline, setSetterBaseline] =
     useState<SetterFrozenBaselineBundle | null>(null);
+  const [liberoEnrichment, setLiberoEnrichment] =
+    useState<LiberoEnrichmentFile | null>(null);
+  const [liberoBaseline, setLiberoBaseline] =
+    useState<NextGenBaseline | null>(null);
   const [watchlist, setWatchlist] = useState<Record<string, WatchlistItem>>({});
   const [playerOverrides, setPlayerOverrides] = useState<Record<string, Position>>({});
   const [dcMeta, setDcMeta] = useState<DataCenterMeta | null>(null);
@@ -315,7 +328,7 @@ export function VBLineupV2Panel() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase, pOverrides] =
+        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase, pOverrides, lEnrich, lBase] =
           await Promise.all([
             dbLoadVBLineupDataset(),
             dbLoadVBLineupBaseline(),
@@ -324,6 +337,8 @@ export function VBLineupV2Panel() {
             dbLoadSetterEnrichment<SetterEnrichmentFile>(),
             dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
             dbLoadPlayerOverrides(),
+            dbLoadLiberoEnrichment<LiberoEnrichmentFile>(),
+            dbLoadLiberoBaseline<NextGenBaseline>(),
           ]);
         if (cancelled) return;
         if (mList.length > 0) {
@@ -336,6 +351,8 @@ export function VBLineupV2Panel() {
         if (sEnrich) setSetterEnrichment(sEnrich);
         if (sBase) setSetterBaseline(sBase);
         if (pOverrides) setPlayerOverrides(pOverrides);
+        if (lEnrich) setLiberoEnrichment(lEnrich);
+        if (lBase) setLiberoBaseline(lBase);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -466,6 +483,14 @@ export function VBLineupV2Panel() {
       if (plan.setterMerge) {
         await dbSaveSetterEnrichment(plan.setterMerge.merged);
         setSetterEnrichment(plan.setterMerge.merged);
+      }
+      if (plan.liberoEnrichmentToSave) {
+        await dbSaveLiberoEnrichment(plan.liberoEnrichmentToSave);
+        setLiberoEnrichment(plan.liberoEnrichmentToSave);
+      }
+      if (plan.liberoBaselineToSave && !liberoBaseline) {
+        await dbSaveLiberoBaseline(plan.liberoBaselineToSave);
+        setLiberoBaseline(plan.liberoBaselineToSave);
       }
       // Only auto-apply baselines when none exists yet (never silently replace frozen baseline)
       if (
@@ -2228,6 +2253,21 @@ export function VBLineupV2Panel() {
             <TacticalAnalyticsView report={tacticalReport} />
           ) : activeTab === "oppadj" ? (
             <OpponentAdjustedView report={oppAdjReport} />
+          ) : activeTab === "liberopilot" ? (
+            <LiberoPilotView
+              matches={leagueMatches}
+              v2Baseline={baseline}
+              liberoEnrichment={liberoEnrichment}
+              liberoBaseline={liberoBaseline}
+              onSaveEnrichment={async (next) => {
+                await dbSaveLiberoEnrichment(next);
+                setLiberoEnrichment(next);
+              }}
+              onSaveBaseline={async (next) => {
+                await dbSaveLiberoBaseline(next);
+                setLiberoBaseline(next);
+              }}
+            />
           ) : activeTab === "reports" ? (
             <WeeklyReportView
               allMatches={leagueMatches}
