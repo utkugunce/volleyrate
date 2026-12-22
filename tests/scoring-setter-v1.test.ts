@@ -93,7 +93,7 @@ test("setter-v1 monotonicity: higher assist% and fewer setting errors never redu
   );
   assert.ok(betterAssist.exactRating > base.exactRating);
   assert.ok(fewerErrors.exactRating > betterAssist.exactRating);
-  assert.equal(fewerErrors.mvpEligible, false);
+  assert.equal(fewerErrors.mvpEligible, true);
 });
 
 test("setter-v1 distinguishes missing setting errors (null) from observed zero (0)", () => {
@@ -113,8 +113,10 @@ test("setter-v1 distinguishes missing setting errors (null) from observed zero (
     VBLINEUP_FALLBACK_BASELINE
   );
   assert.equal(missingErr.provisional, true);
+  assert.equal(missingErr.mvpEligible, false);
   assert.ok(missingErr.provisionalReasons.includes("missing_setting_errors"));
   assert.equal(zeroErr.provisional, false);
+  assert.equal(zeroErr.mvpEligible, true);
   assert.ok(zeroErr.coverage > missingErr.coverage);
   assert.ok(zeroErr.exactRating > missingErr.exactRating);
 });
@@ -156,6 +158,23 @@ test("setter-v1 low-sample sets shrink rating smoothly toward 6.0", () => {
     VBLINEUP_FALLBACK_BASELINE
   );
   assert.ok(Math.abs(cameo.exactRating - 6) < Math.abs(full.exactRating - 6));
+});
+
+test("setter-v1 sufficient coverage (>=80% with both setting fields) keeps missingSkills & lowExposure separate", () => {
+  const lowExpNoDig = makeSetter({ setsPlayed: 2, digs: null, digSuccessPct: null });
+  const r = rateSetterV1(
+    lowExpNoDig,
+    "vblineup:m1",
+    makeEnrichment({ sets_played: 2, assist_pct: 48, setting_errors: 0, digs: null }),
+    SETTER_V1_FALLBACK_BASELINE,
+    VBLINEUP_FALLBACK_BASELINE
+  );
+  assert.ok(r.coverage >= 0.9);
+  assert.equal(r.sufficientCoverage, true);
+  assert.equal(r.provisional, false);
+  assert.equal(r.mvpEligible, true);
+  assert.ok(r.missingSkills.includes("dig"));
+  assert.equal(r.lowExposure, true);
 });
 
 test("setter-v1 fitSetterV1Baseline uses only passed training rows (no leakage)", () => {

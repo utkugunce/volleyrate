@@ -4,7 +4,13 @@ import {
 } from "./scoring-vblineup-v2";
 import { VBLineupNormalizedPlayer } from "./vblineup-adapter";
 
-export const SETTER_V1_ENGINE_VERSION = "setter-v1.0.0-pilot";
+export const SETTER_V1_ENGINE_VERSION = "setter-v1.0.0-ctx-L0.50-frozen";
+/**
+ * NOTE: lambda = 0.50 was selected after inspecting the 37-match chronological
+ * holdout split; it is frozen here for local pilot use and is NOT independently
+ * validated. Reserve future matches as fresh evaluation data.
+ */
+export const SETTER_V1_FROZEN_LAMBDA = 0.5;
 
 export interface SetterProfileMatchRow {
   player_id: string;
@@ -67,7 +73,10 @@ export interface SetterV1RatedResult {
   confidence: number;
   provisional: boolean;
   provisionalReasons: string[];
-  mvpEligible: false; // pilot scores remain excluded from overall MVP until reviewed
+  missingSkills: string[];
+  lowExposure: boolean;
+  sufficientCoverage: boolean;
+  mvpEligible: boolean; // true only when setting stats observed & coverage >= 0.80 (still pilot-gated in UI if desired)
   rawSetting: {
     assists: number | null;
     assistPct: number | null;
@@ -184,6 +193,9 @@ export function rateSetterV1(
     confidence: 0,
     provisional: true,
     provisionalReasons: [],
+    missingSkills: [],
+    lowExposure: setsPlayed < 3,
+    sufficientCoverage: false,
     mvpEligible: false,
     rawSetting: {
       assists: enrichment?.assists ?? null,
@@ -227,6 +239,12 @@ export function rateSetterV1(
   const blkZ = v2.skills.block.observed ? v2.skills.block.zClipped : 0;
   const digZ = v2.skills.dig.observed ? v2.skills.dig.zClipped : 0;
 
+  const missingSkills: string[] = [];
+  if (!v2.skills.attack.observed) missingSkills.push("attack");
+  if (!v2.skills.serve.observed) missingSkills.push("serve");
+  if (!v2.skills.block.observed) missingSkills.push("block");
+  if (!v2.skills.dig.observed) missingSkills.push("dig");
+
   if (v2.skills.attack.observed) observedWeight += SETTER_V1_WEIGHTS.attack;
   if (v2.skills.serve.observed) observedWeight += SETTER_V1_WEIGHTS.serve;
   if (v2.skills.block.observed) observedWeight += SETTER_V1_WEIGHTS.block;
@@ -237,14 +255,19 @@ export function rateSetterV1(
   let settingErrZ = 0;
   let attemptWindow: [number, number] | null = null;
   let shrunkAssistPct: number | null = null;
+  let hasAssistPct = false;
+  let hasSettingErrors = false;
 
   if (!enrichment) {
     reasons.push("missing_setting_profile_row");
+    missingSkills.push("assist_pct", "setting_errors");
   } else {
     // 2a. Assist efficiency (avoids double-counting raw assists + assist%)
     if (enrichment.assist_pct === null) {
       reasons.push("missing_assist_pct");
+      missingSkills.push("assist_pct");
     } else {
+      hasAssistPct = true;
       observedWeight += SETTER_V1_WEIGHTS.assistEff;
       attemptWindow = estimateAssistAttemptInterval(
         enrichment.assists,
@@ -270,7 +293,9 @@ export function rateSetterV1(
     // 2b. Inverse setting error rate (observed 0 is strictly distinct from null)
     if (enrichment.setting_errors === null) {
       reasons.push("missing_setting_errors");
+      missingSkills.push("setting_errors");
     } else {
+      hasSettingErrors = true;
       observedWeight += SETTER_V1_WEIGHTS.settingErr;
       const errPerSet = enrichment.setting_errors / Math.max(1, setsPlayed);
       settingErrZ = clamp(
@@ -283,9 +308,14 @@ export function rateSetterV1(
   }
 
   const coverage = clamp(observedWeight, 0, 1);
-  // Limited minutes/sets shrink smoothly toward 6.0
+  // Consistent coverage policy: both actual setting fields observed AND weighted coverage >= 80%
+  const sufficientCoverage =
+    hasAssistPct && hasSettingErrors && coverage >= 0.8;
+  const lowExposure = setsPlayed < 3;
+  // Limited minutes/sets still shrink smoothly toward 6.0
   const confidence = clamp(setsPlayed / 3, 0, 1);
-  const provisional = reasons.length > 0 || coverage < 0.99;
+  const provisional = !sufficientCoverage;
+  const mvpEligible = sufficientCoverage;
 
   const assistEffContrib = assistEffZ * SETTER_V1_WEIGHTS.assistEff;
   const settingErrContrib = settingErrZ * SETTER_V1_WEIGHTS.settingErr;
@@ -324,7 +354,10 @@ export function rateSetterV1(
     confidence,
     provisional,
     provisionalReasons: reasons,
-    mvpEligible: false,
+    missingSkills,
+    lowExposure,
+    sufficientCoverage,
+    mvpEligible,
     rawSetting: {
       assists: enrichment?.assists ?? null,
       assistPct: enrichment?.assist_pct ?? null,

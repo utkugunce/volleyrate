@@ -21,15 +21,26 @@ import {
 import {
   DataCenterMeta,
   dbLoadDataCenterMeta,
+  dbLoadSetterBaseline,
+  dbLoadSetterEnrichment,
   dbLoadVBLineupBaseline,
   dbLoadVBLineupDataset,
   dbLoadWatchlist,
   dbSaveDataCenterMeta,
+  dbSaveSetterBaseline,
+  dbSaveSetterEnrichment,
   dbSaveVBLineupBaseline,
   dbSaveVBLineupDataset,
   dbSaveWatchlist,
   WatchlistItem,
 } from "@/lib/db";
+import {
+  ratePlayerUnified,
+  SetterEnrichmentFile,
+  SetterFrozenBaselineBundle,
+  UnifiedRatedPlayer,
+} from "@/lib/rating-router";
+import { buildCausalPreMatchContext } from "@/lib/scoring-setter-v1-context";
 import { buildScoutingProfiles } from "@/lib/player-scouting";
 import {
   buildDreamTeamVBLineup,
@@ -82,7 +93,7 @@ interface RatedMatchPlayerRef {
 }
 
 interface DrawerSelection {
-  player: VBLineupRatedPlayer;
+  player: UnifiedRatedPlayer | VBLineupRatedPlayer;
   rawPlayer: VBLineupNormalizedPlayer | null;
   teamName: string;
   matchTitle: string;
@@ -106,6 +117,10 @@ export function VBLineupV2Panel() {
   const [baseline, setBaseline] = useState<VBLineupBaseline>(
     VBLINEUP_FALLBACK_BASELINE
   );
+  const [setterEnrichment, setSetterEnrichment] =
+    useState<SetterEnrichmentFile | null>(null);
+  const [setterBaseline, setSetterBaseline] =
+    useState<SetterFrozenBaselineBundle | null>(null);
   const [watchlist, setWatchlist] = useState<Record<string, WatchlistItem>>({});
   const [dcMeta, setDcMeta] = useState<DataCenterMeta | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
@@ -126,12 +141,15 @@ export function VBLineupV2Panel() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [mList, bLoaded, wLoaded, metaLoaded] = await Promise.all([
-          dbLoadVBLineupDataset(),
-          dbLoadVBLineupBaseline(),
-          dbLoadWatchlist(),
-          dbLoadDataCenterMeta(),
-        ]);
+        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase] =
+          await Promise.all([
+            dbLoadVBLineupDataset(),
+            dbLoadVBLineupBaseline(),
+            dbLoadWatchlist(),
+            dbLoadDataCenterMeta(),
+            dbLoadSetterEnrichment<SetterEnrichmentFile>(),
+            dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
+          ]);
         if (cancelled) return;
         if (mList.length > 0) {
           setRawMatches(mList);
@@ -140,6 +158,8 @@ export function VBLineupV2Panel() {
         if (bLoaded) setBaseline(bLoaded);
         if (wLoaded) setWatchlist(wLoaded);
         if (metaLoaded) setDcMeta(metaLoaded);
+        if (sEnrich) setSetterEnrichment(sEnrich);
+        if (sBase) setSetterBaseline(sBase);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -352,20 +372,41 @@ export function VBLineupV2Panel() {
     );
   }, [scopedMatches, selectedMatchId]);
 
+  const preMatchCtx = useMemo(
+    () => buildCausalPreMatchContext(normalizedMatches),
+    [normalizedMatches]
+  );
+
   const ratedActiveMatch = useMemo(() => {
     if (!activeMatch) return null;
     const home = activeMatch.home.players.map((raw) => ({
       raw,
-      rated: rateVBLineupPlayer(raw, baseline),
+      rated: ratePlayerUnified({
+        player: raw,
+        matchId: activeMatch.matchId,
+        teamName: activeMatch.home.name,
+        v2Baseline: baseline,
+        preCtx: preMatchCtx,
+        setterEnrichment,
+        setterBaseline,
+      }),
     }));
     const away = activeMatch.away.players.map((raw) => ({
       raw,
-      rated: rateVBLineupPlayer(raw, baseline),
+      rated: ratePlayerUnified({
+        player: raw,
+        matchId: activeMatch.matchId,
+        teamName: activeMatch.away.name,
+        v2Baseline: baseline,
+        preCtx: preMatchCtx,
+        setterEnrichment,
+        setterBaseline,
+      }),
     }));
-    const all = [...home, ...away].map((x) => x.rated);
+    const all = [...home, ...away].map((x) => x.rated) as VBLineupRatedPlayer[];
     const mvp = selectOverallMvpVBLineup(all);
     return { home, away, all, mvp };
-  }, [activeMatch, baseline]);
+  }, [activeMatch, baseline, preMatchCtx, setterEnrichment, setterBaseline]);
 
   // Persistence Handlers
   const handleCommitMatches = async (
@@ -386,6 +427,18 @@ export function VBLineupV2Panel() {
   const handleCommitBaseline = async (next: VBLineupBaseline) => {
     await dbSaveVBLineupBaseline(next);
     setBaseline(next);
+  };
+
+  const handleCommitSetterEnrichment = async (next: SetterEnrichmentFile) => {
+    await dbSaveSetterEnrichment(next);
+    setSetterEnrichment(next);
+  };
+
+  const handleCommitSetterBaseline = async (
+    next: SetterFrozenBaselineBundle
+  ) => {
+    await dbSaveSetterBaseline(next);
+    setSetterBaseline(next);
   };
 
   const handleRestoreBackup = async (params: {
@@ -491,7 +544,7 @@ export function VBLineupV2Panel() {
   const renderCompactTeamTable = (
     title: string,
     setsWon: number,
-    entries: Array<{ raw: VBLineupNormalizedPlayer; rated: VBLineupRatedPlayer }>,
+    entries: Array<{ raw: VBLineupNormalizedPlayer; rated: UnifiedRatedPlayer | VBLineupRatedPlayer }>,
     matchTitle: string,
     matchDate: string
   ) => {
@@ -1296,10 +1349,14 @@ export function VBLineupV2Panel() {
             incompleteCount={incompleteCount}
             datasetMeta={datasetMeta}
             baseline={baseline}
+            setterEnrichment={setterEnrichment}
+            setterBaseline={setterBaseline}
             watchlist={watchlist}
             dcMeta={dcMeta}
             onCommitMatches={handleCommitMatches}
             onCommitBaseline={handleCommitBaseline}
+            onCommitSetterEnrichment={handleCommitSetterEnrichment}
+            onCommitSetterBaseline={handleCommitSetterBaseline}
             onRestoreBackup={handleRestoreBackup}
             onClearAll={handleClearAll}
           />
