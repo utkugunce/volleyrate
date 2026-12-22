@@ -56,6 +56,7 @@ export function WeeklyReportView({
   onOpenPlayer,
 }: WeeklyReportViewProps) {
   const [minSets, setMinSets] = useState(2);
+  const [showAllTeams, setShowAllTeams] = useState(false);
 
   const reportWeek = selectedWeek ?? availableWeeks[0] ?? null;
 
@@ -397,45 +398,120 @@ export function WeeklyReportView({
         </section>
 
         <section className="rounded-xl bg-zinc-900/70 border border-zinc-800 overflow-hidden">
-          <div className="px-3.5 py-2.5 border-b border-zinc-800">
-            <h3 className="text-xs font-bold text-zinc-100">
-              Öne Çıkan Takım Performansları
-            </h3>
+          <div className="px-3.5 py-2.5 border-b border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-xs font-bold text-zinc-100">
+                Öne Çıkan Takım Performansları
+              </h3>
+              <p className="text-[10px] text-zinc-500 mt-0.5">
+                Galibiyet → Set farkı → Sayı farkı/set (varsa) → Oyuncu Puan Ort. (set ağırlıklı)
+              </p>
+            </div>
+            {report.allTeamPerformances.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllTeams((v) => !v)}
+                className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer print:hidden"
+              >
+                {showAllTeams
+                  ? "İlk 6'yı Göster"
+                  : `Tümünü Göster (${report.allTeamPerformances.length})`}
+              </button>
+            )}
           </div>
           <div className="divide-y divide-zinc-800/50">
-            {report.standoutTeams.map((t) => (
+            {(showAllTeams
+              ? report.allTeamPerformances
+              : report.standoutTeams
+            ).map((t, idx) => (
               <button
                 key={`${t.matchId}-${t.team}`}
                 type="button"
                 onClick={() => onOpenMatch(t.matchId)}
-                className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-zinc-800/40 text-left cursor-pointer"
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-zinc-800/40 text-left cursor-pointer"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-zinc-100 truncate">
-                    {t.team}{" "}
-                    <span className="text-[10px] text-zinc-500">
-                      ({t.scoreLabel} vs {t.opponent})
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-mono text-zinc-500 w-4 shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <span
+                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                        t.won
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                          : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                      }`}
+                    >
+                      {t.won ? "G" : "M"}
+                    </span>
+                    <span className="text-xs font-semibold text-zinc-100 truncate">
+                      {t.team}
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-zinc-200 shrink-0">
+                      {t.scoreLabel}
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono shrink-0 ${
+                        t.setDiff > 0 ? "text-emerald-300" : "text-rose-300"
+                      }`}
+                    >
+                      ({t.setDiff > 0 ? `+${t.setDiff}` : t.setDiff})
                     </span>
                   </div>
-                  <div className="text-[10px] font-mono text-zinc-400">
-                    Hücum{" "}
+                  <div className="text-[10px] font-mono text-zinc-400 mt-0.5 pl-5 truncate">
+                    vs {t.opponent} · Hücum{" "}
                     {t.attackEffPct !== null
                       ? `%${t.attackEffPct.toFixed(1)}`
                       : "—"}{" "}
                     · Blk/s {t.blocksPerSet.toFixed(2)} · Ace/s{" "}
                     {t.acesPerSet.toFixed(2)}
+                    {t.pointDiffPerSet !== null
+                      ? ` · Sayı/s ${t.pointDiffPerSet >= 0 ? "+" : ""}${t.pointDiffPerSet.toFixed(1)}`
+                      : ""}
                   </div>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded-lg border font-mono text-xs font-bold shrink-0 ${getRatingBadgeClasses(
-                    Math.round(t.avgRating)
-                  )}`}
-                >
-                  {t.avgRating.toFixed(2)}
-                </span>
+                <div className="text-right shrink-0">
+                  <div className="text-[9px] text-zinc-500 leading-none mb-0.5">
+                    Oyuncu Puan Ort.
+                  </div>
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded-lg border font-mono text-xs font-bold ${getRatingBadgeClasses(
+                      Math.round(t.avgRating)
+                    )}`}
+                  >
+                    {t.avgRating.toFixed(2)}
+                  </span>
+                </div>
               </button>
             ))}
           </div>
+          {report.strongLosses.length > 0 && (
+            <div className="border-t border-zinc-800/80 bg-zinc-950/35 px-3.5 py-2.5 space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300/90">
+                Güçlü Mağlubiyetler (Yüksek Oyuncu Puan Ort.)
+              </div>
+              <div className="divide-y divide-zinc-800/40">
+                {report.strongLosses.slice(0, 3).map((t) => (
+                  <button
+                    key={`loss-${t.matchId}-${t.team}`}
+                    type="button"
+                    onClick={() => onOpenMatch(t.matchId)}
+                    className="w-full py-1.5 flex items-center justify-between gap-2 text-left hover:text-zinc-100 cursor-pointer"
+                  >
+                    <span className="text-[11px] text-zinc-300 truncate">
+                      {t.team}{" "}
+                      <span className="text-zinc-500 font-mono">
+                        ({t.scoreLabel} vs {t.opponent})
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-amber-300 shrink-0">
+                      {t.avgRating.toFixed(2)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>

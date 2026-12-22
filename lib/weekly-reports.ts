@@ -44,7 +44,15 @@ export interface WeeklyTeamStandout {
   matchId: string;
   scoreLabel: string;
   won: boolean;
+  setsWon: number;
+  setsLost: number;
+  setDiff: number;
+  /** Verified point differential per set; null when match point totals are unavailable. */
+  pointDiffPerSet: number | null;
+  /** Set-exposure-weighted average player rating (excludes zero-exposure players). */
   avgRating: number;
+  /** Total player-set weights used to calculate avgRating. */
+  exposureSets: number;
   attackEffPct: number | null;
   blocksPerSet: number;
   acesPerSet: number;
@@ -59,7 +67,34 @@ export interface WeeklyReportData {
   biggestRisers: WeeklyPlayerPerformance[];
   biggestDrops: WeeklyPlayerPerformance[];
   standoutTeams: WeeklyTeamStandout[];
+  allTeamPerformances: WeeklyTeamStandout[];
+  strongLosses: WeeklyTeamStandout[];
   allPerformances: WeeklyPlayerPerformance[];
+}
+
+/**
+ * Transparent lexicographic team performance comparator:
+ * 1. Wins first
+ * 2. Set differential (setsWon - setsLost)
+ * 3. Verified total point differential per set (ONLY when both entries have verified data)
+ * 4. Set-exposure-weighted player rating (sets played used as exposure proxy)
+ * 5. Deterministic alphabetical tie-breaker
+ */
+export function compareWeeklyTeamStandouts(
+  a: WeeklyTeamStandout,
+  b: WeeklyTeamStandout
+): number {
+  if (a.won !== b.won) return a.won ? -1 : 1;
+  if (a.setDiff !== b.setDiff) return b.setDiff - a.setDiff;
+  if (a.pointDiffPerSet !== null && b.pointDiffPerSet !== null) {
+    if (Math.abs(a.pointDiffPerSet - b.pointDiffPerSet) > 1e-9) {
+      return b.pointDiffPerSet - a.pointDiffPerSet;
+    }
+  }
+  if (Math.abs(a.avgRating - b.avgRating) > 1e-9) {
+    return b.avgRating - a.avgRating;
+  }
+  return a.team.localeCompare(b.team, "tr");
 }
 
 export function buildWeeklyReport(
@@ -103,19 +138,23 @@ export function buildWeeklyReport(
         side: m.home,
         opponent: m.away.name,
         won: m.homeSets > m.awaySets,
+        setsWon: m.homeSets,
+        setsLost: m.awaySets,
         scoreLabel: `${m.homeSets}–${m.awaySets}`,
       },
       {
         side: m.away,
         opponent: m.home.name,
         won: m.awaySets > m.homeSets,
+        setsWon: m.awaySets,
+        setsLost: m.homeSets,
         scoreLabel: `${m.awaySets}–${m.homeSets}`,
       },
     ];
 
     for (const s of sides) {
-      let rSum = 0;
-      let rCnt = 0;
+      let weightedRatingSum = 0;
+      let exposureSetsSum = 0;
       let blocksSum = 0;
       let acesSum = 0;
       let atkNum = 0;
@@ -138,8 +177,11 @@ export function buildWeeklyReport(
         const seasonAvg = seasonProf ? seasonProf.avgRating : rated.exactRating;
         const posLeagueAvg = posAvgMap.get(p.position) ?? 6;
 
-        rSum += rated.exactRating;
-        rCnt += 1;
+        // Exclude zero-exposure players; weight by actual sets played (exposure proxy)
+        if (setsPlayed > 0) {
+          weightedRatingSum += rated.exactRating * setsPlayed;
+          exposureSetsSum += setsPlayed;
+        }
         blocksSum += p.blockPoints ?? 0;
         acesSum += p.aces ?? 0;
         if (
@@ -184,7 +226,13 @@ export function buildWeeklyReport(
         matchId: m.matchId,
         scoreLabel: s.scoreLabel,
         won: s.won,
-        avgRating: rCnt > 0 ? rSum / rCnt : 0,
+        setsWon: s.setsWon,
+        setsLost: s.setsLost,
+        setDiff: s.setsWon - s.setsLost,
+        // VBLineup box-score schema does not provide verified rally point totals; never fabricate.
+        pointDiffPerSet: null,
+        avgRating: exposureSetsSum > 0 ? weightedRatingSum / exposureSetsSum : 0,
+        exposureSets: exposureSetsSum,
         attackEffPct: atkDen > 0 ? atkNum / atkDen : null,
         blocksPerSet: blocksSum / totalSets,
         acesPerSet: acesSum / totalSets,
@@ -236,7 +284,11 @@ export function buildWeeklyReport(
     .sort((a, b) => a.vsSeasonDelta - b.vsSeasonDelta)
     .slice(0, 5);
 
-  standoutTeams.sort((a, b) => b.avgRating - a.avgRating);
+  const allTeamPerformances = [...standoutTeams].sort(compareWeeklyTeamStandouts);
+  const strongLosses = [...allTeamPerformances]
+    .filter((t) => !t.won)
+    .sort((a, b) => b.avgRating - a.avgRating)
+    .slice(0, 4);
 
   return {
     week,
@@ -246,12 +298,43 @@ export function buildWeeklyReport(
     topPerformers,
     biggestRisers,
     biggestDrops,
-    standoutTeams: standoutTeams.slice(0, 6),
+    standoutTeams: allTeamPerformances.slice(0, 6),
+    allTeamPerformances,
+    strongLosses,
     allPerformances,
   };
 }
 
 export function buildWeeklyReportCsv(report: WeeklyReportData): string {
+  const esc = (v: string | number) => `"${String(v).replaceAll('"', '""')}"`;
+
+  const teamHeader = [
+    "Sıra",
+    "Takım",
+    "Rakip",
+    "Sonuç",
+    "Skor",
+    "Set Farkı",
+    "Sayı Farkı/Set",
+    "Oyuncu Puan Ortalaması (Set Ağırlıklı)",
+    "Hücum %",
+    "Blok/Set",
+    "Ace/Set",
+  ];
+  const teamRows = report.allTeamPerformances.map((t, idx) => [
+    idx + 1,
+    t.team,
+    t.opponent,
+    t.won ? "Galibiyet" : "Mağlubiyet",
+    t.scoreLabel,
+    t.setDiff > 0 ? `+${t.setDiff}` : String(t.setDiff),
+    t.pointDiffPerSet !== null ? t.pointDiffPerSet.toFixed(2) : "",
+    t.avgRating.toFixed(2),
+    t.attackEffPct !== null ? t.attackEffPct.toFixed(1) : "",
+    t.blocksPerSet.toFixed(2),
+    t.acesPerSet.toFixed(2),
+  ]);
+
   const header = [
     "Hafta",
     "Tarih",
@@ -272,7 +355,6 @@ export function buildWeeklyReportCsv(report: WeeklyReportData): string {
     "Kapsam %",
     "Durum",
   ];
-  const esc = (v: string | number) => `"${String(v).replaceAll('"', '""')}"`;
   const rows = [...report.allPerformances]
     .sort((a, b) => b.exactRating - a.exactRating)
     .map((p) => [
@@ -298,6 +380,16 @@ export function buildWeeklyReportCsv(report: WeeklyReportData): string {
 
   return (
     "\uFEFF" +
-    [header, ...rows].map((row) => row.map(esc).join(";")).join("\r\n")
+    [
+      ["TAKIM PERFORMANSLARI"],
+      teamHeader,
+      ...teamRows,
+      [],
+      ["OYUNCU PERFORMANSLARI"],
+      header,
+      ...rows,
+    ]
+      .map((row) => row.map(esc).join(";"))
+      .join("\r\n")
   );
 }

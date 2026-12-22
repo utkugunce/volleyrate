@@ -18,6 +18,8 @@ import {
 import {
   buildWeeklyReport,
   buildWeeklyReportCsv,
+  compareWeeklyTeamStandouts,
+  WeeklyTeamStandout,
 } from "../lib/weekly-reports";
 import { sortMatchEntries } from "../lib/ui-helpers";
 
@@ -281,4 +283,72 @@ test("Match table jersey sorting is numeric and keeps missing numbers last in bo
     desc.map((p) => p.name),
     ["Twelve", "Ten", "Two", "One", "Missing Null", "Missing Zero"]
   );
+});
+
+test("Weekly team ranking: wins first, set diff, verified point diff/set, set-weighted rating, deterministic tie", () => {
+  const mk = (overrides: Partial<WeeklyTeamStandout>): WeeklyTeamStandout => ({
+    team: "Team",
+    opponent: "Opp",
+    matchId: "m1",
+    scoreLabel: "3–0",
+    won: true,
+    setsWon: 3,
+    setsLost: 0,
+    setDiff: 3,
+    pointDiffPerSet: null,
+    avgRating: 6.5,
+    exposureSets: 18,
+    attackEffPct: 30,
+    blocksPerSet: 2,
+    acesPerSet: 1,
+    ...overrides,
+  });
+
+  // 1. THY 3-0 Galatasaray must rank above Galatasaray
+  const thy = mk({ team: "THY", opponent: "Galatasaray", scoreLabel: "3–0", won: true, setDiff: 3, avgRating: 6.8 });
+  const gs = mk({ team: "Galatasaray", opponent: "THY", scoreLabel: "0–3", won: false, setsWon: 0, setsLost: 3, setDiff: -3, avgRating: 7.4 });
+  assert.ok(compareWeeklyTeamStandouts(thy, gs) < 0);
+
+  // 2. VakıfBank 3-2 Beşiktaş must rank above Beşiktaş even if Beşiktaş's player average is higher
+  const vb = mk({ team: "VakıfBank", opponent: "Beşiktaş", scoreLabel: "3–2", won: true, setsWon: 3, setsLost: 2, setDiff: 1, avgRating: 6.4 });
+  const bjk = mk({ team: "Beşiktaş", opponent: "VakıfBank", scoreLabel: "2–3", won: false, setsWon: 2, setsLost: 3, setDiff: -1, avgRating: 8.1 });
+  assert.ok(compareWeeklyTeamStandouts(vb, bjk) < 0);
+
+  // 3. Equal set differential breaks tie by verified pointDiffPerSet when both exist
+  const tA = mk({ team: "A", won: true, setDiff: 2, pointDiffPerSet: 4.5, avgRating: 6.2 });
+  const tB = mk({ team: "B", won: true, setDiff: 2, pointDiffPerSet: 3.0, avgRating: 7.5 });
+  assert.ok(compareWeeklyTeamStandouts(tA, tB) < 0);
+
+  // 4. Missing pointDiffPerSet skips cleanly to weighted avgRating (never fabricates 0)
+  const mA = mk({ team: "A", won: true, setDiff: 2, pointDiffPerSet: null, avgRating: 6.2 });
+  const mB = mk({ team: "B", won: true, setDiff: 2, pointDiffPerSet: 3.0, avgRating: 7.5 });
+  assert.ok(compareWeeklyTeamStandouts(mB, mA) < 0);
+
+  // 5. Full sort order matches expectations
+  const sorted = [gs, bjk, vb, thy].sort(compareWeeklyTeamStandouts);
+  assert.deepEqual(
+    sorted.map((t) => t.team),
+    ["THY", "VakıfBank", "Beşiktaş", "Galatasaray"]
+  );
+});
+
+test("Weekly report CSV includes TAKIM PERFORMANSLARI matching the new ranking", () => {
+  const m1 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m1", 1, "2026-10-05", "VakıfBank", "Beşiktaş", 3, 2, 22)
+  );
+  const m2 = normalizeVBLineupMatch(
+    makeSampleRawMatch("m2", 1, "2026-10-05", "THY", "Galatasaray", 3, 0, 35)
+  );
+  const report = buildWeeklyReport([m1, m2], 1, VBLINEUP_FALLBACK_BASELINE, [], 1);
+  assert.equal(report.allTeamPerformances.length, 4);
+  assert.equal(report.standoutTeams[0].team, "THY");
+  assert.equal(report.standoutTeams[1].team, "VakıfBank");
+  assert.equal(report.strongLosses.length, 2);
+
+  const csv = buildWeeklyReportCsv(report);
+  assert.ok(csv.includes("TAKIM PERFORMANSLARI"));
+  assert.ok(csv.includes("Oyuncu Puan Ortalaması (Set Ağırlıklı)"));
+  const thyPos = csv.indexOf('"THY"');
+  const vbPos = csv.indexOf('"VakıfBank"');
+  assert.ok(thyPos > 0 && vbPos > thyPos);
 });
