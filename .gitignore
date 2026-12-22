@@ -46,3 +46,5 @@ next-env.d.ts
 /data/
 .test-dist/
 .cal-dist/
+__pycache__/
+*.pyc
