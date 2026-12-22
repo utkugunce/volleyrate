@@ -12,6 +12,7 @@ import {
   FileText,
   LayoutDashboard,
   Moon,
+  Scale,
   Search,
   Settings,
   Shield,
@@ -69,6 +70,8 @@ import {
   VBLineupRatedPlayer,
 } from "@/lib/scoring-vblineup-v2";
 import { buildTeamAnalytics } from "@/lib/team-analytics";
+import { buildTacticalAnalytics } from "@/lib/tactical-analytics";
+import { buildOpponentAdjustedReport } from "@/lib/opponent-adjusted";
 import { Position } from "@/lib/types";
 import {
   getClubBadgeClasses,
@@ -91,12 +94,16 @@ import { RatingDetailDrawer } from "./RatingDetailDrawer";
 import { TeamsView } from "./TeamsView";
 import { CourtSlot, VolleyballCourt } from "./VolleyballCourt";
 import { WeeklyReportView } from "./WeeklyReportView";
+import { TacticalAnalyticsView } from "./TacticalAnalyticsView";
+import { OpponentAdjustedView } from "./OpponentAdjustedView";
 
 type NavTab =
   | "dashboard"
   | "matches"
   | "teams"
   | "players"
+  | "tactical"
+  | "oppadj"
   | "season"
   | "reports"
   | "settings";
@@ -133,6 +140,8 @@ const SIDEBAR_NAV_ITEMS: Array<{
   { id: "matches", label: "Maçlar", icon: CalendarDays },
   { id: "teams", label: "Takımlar", icon: Shield },
   { id: "players", label: "Oyuncular", icon: Users },
+  { id: "tactical", label: "Taktik", icon: Activity },
+  { id: "oppadj", label: "Rakip-Düz.", icon: Scale },
   { id: "season", label: "Sezon", icon: BarChart3 },
   { id: "reports", label: "Haftalık Rapor", icon: FileText },
   { id: "settings", label: "Veri Merkezi", icon: Database },
@@ -630,6 +639,16 @@ export function VBLineupV2Panel() {
   const teamAnalytics = useMemo(
     () => buildTeamAnalytics(leagueMatches, baseline, setterOpts),
     [leagueMatches, baseline, setterOpts]
+  );
+
+  const tacticalReport = useMemo(
+    () => buildTacticalAnalytics(leagueMatches),
+    [leagueMatches]
+  );
+
+  const oppAdjReport = useMemo(
+    () => buildOpponentAdjustedReport(leagueMatches),
+    [leagueMatches]
   );
 
   const scoutingProfiles = useMemo(
@@ -2205,6 +2224,10 @@ export function VBLineupV2Panel() {
               onSelectProfile={setSelectedProfileKey}
               onOpenMatch={openMatch}
             />
+          ) : activeTab === "tactical" ? (
+            <TacticalAnalyticsView report={tacticalReport} />
+          ) : activeTab === "oppadj" ? (
+            <OpponentAdjustedView report={oppAdjReport} />
           ) : activeTab === "reports" ? (
             <WeeklyReportView
               allMatches={leagueMatches}
@@ -2222,6 +2245,43 @@ export function VBLineupV2Panel() {
           ) : (
             renderSeason()
           )}
+
+          {/* Discreet Data Source Credits Footer */}
+          <footer className="mt-8 pt-4 border-t border-zinc-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[10px] text-zinc-500">
+            <div>
+              İstatistik kaynağı:{" "}
+              <a
+                href="https://vblineup.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-zinc-300 hover:text-cyan-300 underline decoration-zinc-700"
+              >
+                VBLineup
+              </a>
+              {" · "}Taktik analiz ilhamı:{" "}
+              <a
+                href="https://x.com/SultanlarStat"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-zinc-300 hover:text-cyan-300 underline decoration-zinc-700"
+              >
+                SultanlarLigi İstatistik
+              </a>{" "}
+              (
+              <a
+                href="https://sultanlarstat.github.io/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-zinc-300 hover:text-cyan-300 underline decoration-zinc-700"
+              >
+                sultanlarstat.github.io
+              </a>
+              )
+            </div>
+            <div className="text-zinc-500/80">
+              Resmî ortaklık yoktur; yalnızca genel box-score verileri ve bağımsız metodoloji kullanılır.
+            </div>
+          </footer>
         </main>
       </div>
 
