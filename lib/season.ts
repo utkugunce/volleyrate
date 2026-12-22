@@ -1,7 +1,22 @@
-import { deduplicateHistory, SavedMatchEntry } from "@/lib/history";
-import { detectTeamPositions, isPlayerActive } from "./positions";
+import {
+  deduplicateHistory,
+  getPlayerOverrideKey,
+  SavedMatchEntry,
+} from "./history";
+import { isPlayerActive } from "./positions";
 import { rateTeam } from "./scoring";
-import { Position, ScoringConfig } from "./types";
+import { MatchData, Position, ScoringConfig } from "./types";
+
+export function isCompleteMatch(match: MatchData): boolean {
+  const hasActiveHome = match.home.players.some(isPlayerActive);
+  const hasActiveAway = match.away.players.some(isPlayerActive);
+  return hasActiveHome && hasActiveAway;
+}
+
+export interface SeasonAggregationOptions {
+  minMatches?: number;
+  minEffSets?: number;
+}
 
 export interface PlayerMatchLog {
   matchId: string;
@@ -72,7 +87,9 @@ export interface SeasonTeamStats {
 
 export interface SeasonSummary {
   totalMatches: number;
+  incompleteMatches: number;
   players: SeasonPlayerStats[];
+  qualifiedPlayers: SeasonPlayerStats[];
   teams: SeasonTeamStats[];
   topRated: SeasonPlayerStats | null;
   topScorer: SeasonPlayerStats | null;
@@ -88,12 +105,18 @@ function normKey(s: string): string {
 
 export function aggregateSeasonStats(
   entries: SavedMatchEntry[],
-  config: ScoringConfig
+  config: ScoringConfig,
+  playerOverrides: Record<string, Position> = {},
+  options: SeasonAggregationOptions = {}
 ): SeasonSummary {
   // Always deduplicate by canonical match ID so 1 match is never counted twice
   const uniqueEntries = deduplicateHistory(entries);
+  // Exclude incomplete / single-team imports from season stats, MVP, and Dream Team
+  const completeEntries = uniqueEntries.filter((e) => isCompleteMatch(e.match));
+  const incompleteMatches = uniqueEntries.length - completeEntries.length;
+
   // Process chronological (oldest -> newest) so match logs are in order
-  const chronological = [...uniqueEntries].sort(
+  const chronological = [...completeEntries].sort(
     (a, b) => new Date(a.savedAt).getTime() - new Date(b.savedAt).getTime()
   );
 
@@ -177,18 +200,38 @@ export function aggregateSeasonStats(
     return t;
   };
 
+  const mergeOverrides = (
+    players: MatchData["home"]["players"],
+    teamName: string,
+    matchOverrides: Record<string, Position> = {}
+  ): Record<string, Position> => {
+    const merged: Record<string, Position> = {};
+    for (const p of players) {
+      const globalKey = getPlayerOverrideKey(teamName, p.name);
+      if (matchOverrides[p.id]) {
+        merged[p.id] = matchOverrides[p.id];
+      } else if (playerOverrides[globalKey]) {
+        merged[p.id] = playerOverrides[globalKey];
+      }
+    }
+    return merged;
+  };
+
   for (const entry of chronological) {
     const { match, homeOverrides, awayOverrides } = entry;
-    const ratedHome = rateTeam(
+    const resolvedHomeOv = mergeOverrides(
       match.home.players,
-      config,
-      homeOverrides ?? {}
+      match.home.name,
+      homeOverrides
     );
-    const ratedAway = rateTeam(
+    const resolvedAwayOv = mergeOverrides(
       match.away.players,
-      config,
-      awayOverrides ?? {}
+      match.away.name,
+      awayOverrides
     );
+
+    const ratedHome = rateTeam(match.home.players, config, resolvedHomeOv);
+    const ratedAway = rateTeam(match.away.players, config, resolvedAwayOv);
 
     // Find match MVP among active players
     const allActive = [
@@ -202,13 +245,11 @@ export function aggregateSeasonStats(
         teamName: match.home.name,
         opponent: match.away.name,
         players: ratedHome,
-        autoPos: detectTeamPositions(match.home.players),
       },
       {
         teamName: match.away.name,
         opponent: match.home.name,
         players: ratedAway,
-        autoPos: detectTeamPositions(match.away.players),
       },
     ];
 
@@ -427,16 +468,25 @@ export function aggregateSeasonStats(
     }))
     .sort((a, b) => b.avgRating - a.avgRating);
 
+  const minMatches = options.minMatches ?? 1;
+  const minEffSets = options.minEffSets ?? 0;
+  const qualified = players.filter(
+    (p) => p.matches >= minMatches && p.effSets >= minEffSets
+  );
+  const qualifiedPlayers = qualified.length > 0 ? qualified : players;
+
   const topRated =
-    [...players].sort((a, b) => b.avgRating - a.avgRating)[0] ?? null;
+    [...qualifiedPlayers].sort((a, b) => b.avgRating - a.avgRating)[0] ?? null;
   const topScorer =
-    [...players].sort((a, b) => b.pts - a.pts)[0] ?? null;
+    [...qualifiedPlayers].sort((a, b) => b.pts - a.pts)[0] ?? null;
   const topBlocker =
-    [...players].sort((a, b) => b.blockPts - a.blockPts)[0] ?? null;
+    [...qualifiedPlayers].sort((a, b) => b.blockPts - a.blockPts)[0] ?? null;
 
   return {
-    totalMatches: uniqueEntries.length,
+    totalMatches: completeEntries.length,
+    incompleteMatches,
     players,
+    qualifiedPlayers,
     teams,
     topRated,
     topScorer,

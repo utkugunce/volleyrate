@@ -27,6 +27,7 @@ import { DreamTeamCard } from "./DreamTeamCard";
 interface SeasonViewProps {
   entries: SavedMatchEntry[];
   config: ScoringConfig;
+  playerOverrides: Record<string, Position>;
   onOpenHistory: () => void;
   onClearHistory: () => void;
 }
@@ -65,6 +66,7 @@ function formatShortDate(iso: string): string {
 export function SeasonView({
   entries,
   config,
+  playerOverrides,
   onOpenHistory,
   onClearHistory,
 }: SeasonViewProps) {
@@ -73,6 +75,7 @@ export function SeasonView({
   const [teamFilter, setTeamFilter] = useState<string>("ALL");
   const [weekFilter, setWeekFilter] = useState<"ALL" | "NONE" | number>("ALL");
   const [minMatches, setMinMatches] = useState<number>(1);
+  const [minEffSets, setMinEffSets] = useState<number>(0);
   const [sortBy, setSortBy] = useState<SortKey>("avgRating");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -97,8 +100,12 @@ export function SeasonView({
   }, [entries, weekFilter]);
 
   const season = useMemo(
-    () => aggregateSeasonStats(scopedEntries, config),
-    [scopedEntries, config]
+    () =>
+      aggregateSeasonStats(scopedEntries, config, playerOverrides, {
+        minMatches,
+        minEffSets,
+      }),
+    [scopedEntries, config, playerOverrides, minMatches, minEffSets]
   );
 
   const dreamTitle =
@@ -113,7 +120,7 @@ export function SeasonView({
     return season.players
       .filter((p) => (posFilter === "ALL" ? true : p.position === posFilter))
       .filter((p) => (teamFilter === "ALL" ? true : p.team === teamFilter))
-      .filter((p) => p.matches >= minMatches)
+      .filter((p) => p.matches >= minMatches && p.effSets >= minEffSets)
       .filter((p) =>
         q
           ? p.name.toLocaleLowerCase("tr-TR").includes(q) ||
@@ -127,7 +134,15 @@ export function SeasonView({
         }
         return b[sortBy] - a[sortBy];
       });
-  }, [season.players, posFilter, teamFilter, minMatches, search, sortBy]);
+  }, [
+    season.players,
+    posFilter,
+    teamFilter,
+    minMatches,
+    minEffSets,
+    search,
+    sortBy,
+  ]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -280,6 +295,23 @@ export function SeasonView({
         </div>
       )}
 
+      {/* Excluded incomplete matches notice */}
+      {season.incompleteMatches > 0 && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
+          <span>
+            <strong>{season.incompleteMatches}</strong> eksik / tek takımlı maç
+            sezon istatistikleri, MVP ve Rüya Takım hesaplarından hariç tutuldu.
+          </span>
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="underline text-amber-300 hover:text-white shrink-0 cursor-pointer"
+          >
+            Geçmişte Gör
+          </button>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-4 space-y-1">
@@ -342,7 +374,7 @@ export function SeasonView({
       </div>
 
       {/* Dream Team (En İyi 7) */}
-      <DreamTeamCard players={season.players} title={dreamTitle} />
+      <DreamTeamCard players={season.qualifiedPlayers} title={dreamTitle} />
 
       {/* Team Summary Strip */}
       {season.teams.length > 0 && (
@@ -419,12 +451,26 @@ export function SeasonView({
           <select
             value={minMatches}
             onChange={(e) => setMinMatches(Number(e.target.value))}
+            aria-label="Minimum maç"
             className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none cursor-pointer"
           >
             <option value={1}>En az 1 maç</option>
             <option value={2}>En az 2 maç</option>
             <option value={3}>En az 3 maç</option>
             <option value={5}>En az 5 maç</option>
+          </select>
+
+          {/* Min effective sets */}
+          <select
+            value={minEffSets}
+            onChange={(e) => setMinEffSets(Number(e.target.value))}
+            aria-label="Minimum etkin set"
+            className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none cursor-pointer"
+          >
+            <option value={0}>Min 0 set</option>
+            <option value={1.5}>Min 1.5 set</option>
+            <option value={3}>Min 3 set</option>
+            <option value={6}>Min 6 set</option>
           </select>
         </div>
 

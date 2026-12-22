@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Bookmark,
   Check,
@@ -27,19 +27,25 @@ export function buildBookmarkletCode(targetUrl: string): string {
   return `javascript:${fnBody}`;
 }
 
+const DEFAULT_ORIGIN = "https://utkugunce.github.io/volleyrate/";
+const emptySubscribe = () => () => {};
+
+function getClientOrigin(): string {
+  if (typeof window === "undefined") return DEFAULT_ORIGIN;
+  const path = window.location.pathname.endsWith("/")
+    ? window.location.pathname
+    : `${window.location.pathname}/`;
+  return `${window.location.origin}${path}`;
+}
+
 export function BookmarkletModal({ open, onClose }: BookmarkletModalProps) {
-  const [origin, setOrigin] = useState("https://utkugunce.github.io/volleyrate/");
+  const origin = useSyncExternalStore(
+    emptySubscribe,
+    getClientOrigin,
+    () => DEFAULT_ORIGIN
+  );
   const [copied, setCopied] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const path = window.location.pathname.endsWith("/")
-        ? window.location.pathname
-        : `${window.location.pathname}/`;
-      setOrigin(`${window.location.origin}${path}`);
-    }
-  }, []);
 
   const code = useMemo(() => buildBookmarkletCode(origin), [origin]);
 

@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node -e \"const cp=require('child_process'),fs=require('fs');try{cp.execSync('npx tsc --outDir .test-dist --module commonjs --moduleResolution node --target ES2022 --esModuleInterop --skipLibCheck tests/regression.test.ts',{stdio:'inherit'});cp.execSync('node --test .test-dist/tests/regression.test.js',{stdio:'inherit'});}finally{fs.rmSync('.test-dist',{recursive:true,force:true});}\""
   },
   "dependencies": {
     "cheerio": "^1.2.0",

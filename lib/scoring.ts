@@ -247,16 +247,24 @@ export function rateTeam(
       Math.sqrt(p.spikeSum / (effSets * 5));
     const scoringVolume = (p.spikePts / effSets - baselinePtsPerSet) * 0.38;
 
-    // Reception impact
-    const adjPos = shrink(p.posPct / 100, p.recSum, 0.46, 10);
-    const adjPerf = shrink(p.perfPct / 100, p.recSum, 0.20, 10);
-    const errRate = p.recSum > 0 ? p.recErr / p.recSum : 0;
-    const recVolumeShare = teamRecSum > 0 ? p.recSum / teamRecSum : 0;
-    const receptionImpact =
-      (adjPos - 0.46) * 5.0 +
-      (adjPerf - 0.20) * 3.0 -
-      (errRate - 0.06) * 14.0 +
-      (recVolumeShare > 0.30 ? (recVolumeShare - 0.30) * 2.0 : 0);
+    // Reception impact: strictly 0 when player has zero reception attempts
+    let receptionImpact = 0;
+    if (p.recSum > 0) {
+      const adjPos = shrink(p.posPct / 100, p.recSum, 0.46, 10);
+      const adjPerf = shrink(p.perfPct / 100, p.recSum, 0.20, 10);
+      const errRate = p.recErr / p.recSum;
+      const recVolumeShare = teamRecSum > 0 ? p.recSum / teamRecSum : 0;
+      receptionImpact =
+        (adjPos - 0.46) * 5.0 +
+        (adjPerf - 0.20) * 3.0 -
+        (errRate - 0.06) * 14.0 +
+        (recVolumeShare > 0.30 ? (recVolumeShare - 0.30) * 2.0 : 0);
+    }
+
+    // Distinguish missing stats (undefined) from actual zeros (0)
+    const hasAssist =
+      typeof p.assist === "number" && Number.isFinite(p.assist);
+    const hasDig = typeof p.dig === "number" && Number.isFinite(p.dig);
 
     // Position-specific raw score + breakdown contributions
     let rawScore = 0;
@@ -294,8 +302,13 @@ export function rateTeam(
       const teamAttackPart =
         (teamSpikeEff - 23) * w.S.teamEff +
         (teamMbAvgEff - 30) * w.S.teamMbEff;
-      const assistPart = p.assist ? (p.assist / effSets - 6) * w.S.assist : 0;
-      const digPart = p.dig ? (p.dig / effSets - 1.5) * w.S.dig : 0;
+      // Non-decreasing bonus so additional assists/digs can never reduce a setter's rating
+      const assistPart = hasAssist
+        ? Math.max(0, (p.assist! / effSets - 6) * w.S.assist)
+        : 0;
+      const digPart = hasDig
+        ? Math.max(0, (p.dig! / effSets - 1.5) * w.S.dig)
+        : 0;
       bAttack = teamAttackPart + (p.pts / effSets) * w.S.pts;
       bReception = digPart;
       bBlock = blockScore * w.S.blockScore;
@@ -309,14 +322,14 @@ export function rateTeam(
         assistPart +
         digPart;
     } else {
-      // Libero (L)
-      if (p.dig === undefined) {
+      // Libero (L) — distinguish missing dig (undefined) from actual 0
+      if (!hasDig) {
         bReception = receptionImpact * w.L.receptionOnly;
         bImpact = 0;
         rawScore = bReception;
       } else {
         bReception = receptionImpact * w.L.receptionWithDig;
-        bImpact = (p.dig / effSets - 2.2) * w.L.dig;
+        bImpact = (p.dig! / effSets - 2.2) * w.L.dig;
         rawScore = bReception + bImpact;
       }
       bAttack = 0;

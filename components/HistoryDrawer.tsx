@@ -1,13 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Calendar,
   Clock,
+  Download,
   History,
   Search,
   Trash2,
   Trophy,
+  Upload,
   X,
 } from "lucide-react";
 import { SavedMatchEntry } from "@/lib/history";
@@ -22,6 +24,8 @@ interface HistoryDrawerProps {
   onDelete: (id: string) => void;
   onClearAll: () => void;
   onUpdateWeek: (id: string, week: number | undefined) => void;
+  onExportBackup: () => void;
+  onImportBackup: (rawJson: string) => Promise<void>;
 }
 
 function formatDate(iso: string): string {
@@ -48,10 +52,14 @@ export function HistoryDrawer({
   onDelete,
   onClearAll,
   onUpdateWeek,
+  onExportBackup,
+  onImportBackup,
 }: HistoryDrawerProps) {
   const [query, setQuery] = useState("");
   const [weekFilter, setWeekFilter] = useState<"ALL" | "NONE" | number>("ALL");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const availableWeeks = useMemo(() => {
     const set = new Set<number>();
@@ -327,51 +335,100 @@ export function HistoryDrawer({
           )}
         </div>
 
-        {/* Footer */}
-        {entries.length > 0 && (
-          <div className="p-4 border-t border-zinc-800 flex items-center justify-between gap-2">
-            {confirmClear ? (
-              <>
-                <span className="text-xs text-rose-300">
-                  Tüm geçmiş silinsin mi?
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="px-3 py-1.5 rounded-lg text-xs bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-700 cursor-pointer"
-                  >
-                    Vazgeç
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClearAll();
-                      setConfirmClear(false);
-                    }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
-                  >
-                    Evet, Sil
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <span className="text-[11px] text-zinc-500">
-                  Tarayıcıda saklanır (maks. 50 maç)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 border border-zinc-800 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Tümünü Temizle
-                </button>
-              </>
-            )}
+        {/* Footer with Backup/Restore & Clear All */}
+        <div className="p-4 border-t border-zinc-800 space-y-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onExportBackup}
+              disabled={entries.length === 0}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              Yedek İndir (JSON)
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-cyan-400" />
+              Yedek Yükle
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  await onImportBackup(text);
+                  setBackupMsg("Yedek başarıyla geri yüklendi.");
+                } catch (err) {
+                  setBackupMsg(
+                    err instanceof Error ? err.message : "Yedek yüklenemedi."
+                  );
+                } finally {
+                  e.target.value = "";
+                }
+              }}
+            />
           </div>
-        )}
+
+          {backupMsg && (
+            <div className="text-[11px] text-cyan-300 bg-cyan-500/10 border border-cyan-500/25 rounded-lg px-2.5 py-1.5">
+              {backupMsg}
+            </div>
+          )}
+
+          {entries.length > 0 && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {confirmClear ? (
+                <>
+                  <span className="text-xs text-rose-300">
+                    Tüm geçmiş silinsin mi?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs bg-zinc-900 text-zinc-300 hover:bg-zinc-800 border border-zinc-700 cursor-pointer"
+                    >
+                      Vazgeç
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearAll();
+                        setConfirmClear(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
+                    >
+                      Evet, Sil
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="text-[11px] text-zinc-500">
+                    IndexedDB · Sınırsız maç
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 border border-zinc-800 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Tümünü Temizle
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </aside>
     </div>
   );

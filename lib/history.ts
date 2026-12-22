@@ -1,7 +1,69 @@
 import { MatchData, Position, RatedPlayer } from "./types";
 
 export const HISTORY_STORAGE_KEY = "volleyrate_match_history_v1";
-const MAX_HISTORY_ITEMS = 50;
+
+export interface BackupPayload {
+  version: number;
+  exportedAt: string;
+  matches: SavedMatchEntry[];
+  playerOverrides: Record<string, Position>;
+}
+
+export function getPlayerOverrideKey(
+  teamName: string,
+  playerName: string
+): string {
+  const norm = (s: string) =>
+    s.trim().toLocaleLowerCase("tr-TR").replace(/\s+/g, " ");
+  return `${norm(teamName)}::${norm(playerName)}`;
+}
+
+export function createBackupPayload(
+  matches: SavedMatchEntry[],
+  playerOverrides: Record<string, Position> = {}
+): BackupPayload {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    matches,
+    playerOverrides,
+  };
+}
+
+export function parseBackupPayload(rawJson: string): BackupPayload {
+  const parsed = JSON.parse(rawJson) as unknown;
+  // Accept both full backup envelope and raw array of SavedMatchEntry
+  if (Array.isArray(parsed)) {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      matches: deduplicateHistory(parsed as SavedMatchEntry[]),
+      playerOverrides: {},
+    };
+  }
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    Array.isArray((parsed as BackupPayload).matches)
+  ) {
+    const obj = parsed as BackupPayload;
+    const validOverrides: Record<string, Position> = {};
+    if (obj.playerOverrides && typeof obj.playerOverrides === "object") {
+      for (const [k, v] of Object.entries(obj.playerOverrides)) {
+        if (v === "OH" || v === "OPP" || v === "MB" || v === "S" || v === "L") {
+          validOverrides[k] = v;
+        }
+      }
+    }
+    return {
+      version: obj.version ?? 1,
+      exportedAt: obj.exportedAt ?? new Date().toISOString(),
+      matches: deduplicateHistory(obj.matches),
+      playerOverrides: validOverrides,
+    };
+  }
+  throw new Error("Geçersiz yedek dosyası formatı.");
+}
 
 export interface SavedPlayerRating {
   id: string;
@@ -130,20 +192,9 @@ export function loadHistory(): SavedMatchEntry[] {
 export function persistHistory(entries: SavedMatchEntry[]): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(
-      HISTORY_STORAGE_KEY,
-      JSON.stringify(entries.slice(0, MAX_HISTORY_ITEMS))
-    );
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries));
   } catch {
-    // Handle quota exceeded gracefully by trimming oldest entries
-    try {
-      window.localStorage.setItem(
-        HISTORY_STORAGE_KEY,
-        JSON.stringify(entries.slice(0, 15))
-      );
-    } catch {
-      // Ignore storage errors
-    }
+    // IndexedDB is the primary unlimited store; ignore localStorage quota errors
   }
 }
 
@@ -216,5 +267,5 @@ export function upsertHistoryEntry(
     week: entry.week ?? prev?.week,
   };
   const filtered = existing.filter((e) => e.id !== entry.id);
-  return [merged, ...filtered].slice(0, MAX_HISTORY_ITEMS);
+  return [merged, ...filtered];
 }

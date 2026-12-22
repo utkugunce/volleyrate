@@ -147,13 +147,25 @@ export function detectTeamPositions(
     }
   }
 
-  // 5. Middle Blocker (MB) and remaining players
+  // 5. Middle Blocker (MB), Backup Opposite (OPP), and remaining players
   for (const p of players) {
     if (assigned.has(p.id)) continue;
-    if (p.recSum <= 4 && p.blockPts + p.blockTouch >= 2) {
-      positions[p.id] = "MB";
-    } else if (p.recSum <= 4 && p.spikeSum >= 15) {
+    const blockActivity = p.blockPts + p.blockTouch;
+
+    // Backup/substitute OPP profile: virtually no reception, clear attack attempts,
+    // and minimal block presence relative to attack volume (e.g., Stysiak subbing for Vargas).
+    // Never classify high-block middle blockers (like Eda Erdem) as OPP just for spikeSum >= 15.
+    const isBackupOpp =
+      p.recSum <= 2 &&
+      p.spikeSum >= 6 &&
+      blockActivity <= 3 &&
+      p.blockPts <= 1 &&
+      p.spikeSum >= blockActivity * 3;
+
+    if (isBackupOpp) {
       positions[p.id] = "OPP";
+    } else if (p.recSum <= 4 && blockActivity >= 2) {
+      positions[p.id] = "MB";
     } else if (p.recSum <= 4) {
       positions[p.id] = "MB";
     } else {

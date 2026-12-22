@@ -1,0 +1,246 @@
+import { SavedMatchEntry } from "./history";
+import { Position } from "./types";
+
+const DB_NAME = "volleyrate_db";
+const DB_VERSION = 1;
+const STORE_MATCHES = "matches";
+const STORE_META = "meta";
+
+const META_MIGRATED_KEY = "migrated_from_localstorage_v1";
+const META_OVERRIDES_KEY = "player_overrides_v1";
+
+export const LEGACY_HISTORY_KEY = "volleyrate_match_history_v1";
+export const LEGACY_OVERRIDES_KEY = "volleyrate_player_overrides_v1";
+
+export function isIndexedDBAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.indexedDB !== "undefined" &&
+    window.indexedDB !== null
+  );
+}
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_MATCHES)) {
+        db.createObjectStore(STORE_MATCHES, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META, { keyPath: "key" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function getMeta<T>(db: IDBDatabase, key: string): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, "readonly");
+    const store = tx.objectStore(STORE_META);
+    const req = store.get(key);
+    req.onsuccess = () => resolve(req.result?.value as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function setMeta<T>(db: IDBDatabase, key: string, value: T): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, "readwrite");
+    const store = tx.objectStore(STORE_META);
+    const req = store.put({ key, value });
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function getAllMatchesRaw(db: IDBDatabase): Promise<SavedMatchEntry[]> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_MATCHES, "readonly");
+    const store = tx.objectStore(STORE_MATCHES);
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result ?? []) as SavedMatchEntry[]);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function putMatchesBatch(
+  db: IDBDatabase,
+  entries: SavedMatchEntry[]
+): Promise<void> {
+  if (entries.length === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_MATCHES, "readwrite");
+    const store = tx.objectStore(STORE_MATCHES);
+    for (const entry of entries) {
+      store.put(entry);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function dbPutMatch(entry: SavedMatchEntry): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await putMatchesBatch(db, [entry]);
+    db.close();
+  } catch {
+    // Fallback ignored; callers maintain state
+  }
+}
+
+export async function dbPutMatches(entries: SavedMatchEntry[]): Promise<void> {
+  if (!isIndexedDBAvailable() || entries.length === 0) return;
+  try {
+    const db = await openDB();
+    await putMatchesBatch(db, entries);
+    db.close();
+  } catch {
+    // Fallback ignored
+  }
+}
+
+export async function dbDeleteMatch(id: string): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_MATCHES, "readwrite");
+      const req = tx.objectStore(STORE_MATCHES).delete(id);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+  } catch {
+    // Ignore errors
+  }
+}
+
+export async function dbClearMatches(): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_MATCHES, "readwrite");
+      const req = tx.objectStore(STORE_MATCHES).clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+  } catch {
+    // Ignore errors
+  }
+}
+
+/**
+ * Opens IndexedDB, runs one-time migration from legacy localStorage without
+ * losing any data, and returns all stored matches (unlimited count).
+ */
+export async function dbLoadHistoryWithMigration(
+  deduplicate: (entries: SavedMatchEntry[]) => SavedMatchEntry[]
+): Promise<SavedMatchEntry[]> {
+  if (!isIndexedDBAvailable()) {
+    try {
+      const raw = window.localStorage.getItem(LEGACY_HISTORY_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? deduplicate(parsed) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  try {
+    const db = await openDB();
+    const migrated = await getMeta<boolean>(db, META_MIGRATED_KEY);
+
+    if (!migrated) {
+      let legacyEntries: SavedMatchEntry[] = [];
+      try {
+        const raw = window.localStorage.getItem(LEGACY_HISTORY_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            legacyEntries = deduplicate(parsed as SavedMatchEntry[]);
+          }
+        }
+      } catch {
+        legacyEntries = [];
+      }
+
+      if (legacyEntries.length > 0) {
+        await putMatchesBatch(db, legacyEntries);
+      }
+      await setMeta(db, META_MIGRATED_KEY, true);
+    }
+
+    const all = await getAllMatchesRaw(db);
+    db.close();
+    return deduplicate(all);
+  } catch {
+    try {
+      const raw = window.localStorage.getItem(LEGACY_HISTORY_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? deduplicate(parsed) : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+export async function dbLoadPlayerOverrides(): Promise<
+  Record<string, Position>
+> {
+  if (!isIndexedDBAvailable()) {
+    try {
+      const raw = window.localStorage.getItem(LEGACY_OVERRIDES_KEY);
+      if (!raw) return {};
+      return JSON.parse(raw) as Record<string, Position>;
+    } catch {
+      return {};
+    }
+  }
+
+  try {
+    const db = await openDB();
+    const saved = await getMeta<Record<string, Position>>(
+      db,
+      META_OVERRIDES_KEY
+    );
+    db.close();
+    if (saved && typeof saved === "object") return saved;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+export async function dbSavePlayerOverrides(
+  overrides: Record<string, Position>
+): Promise<void> {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        LEGACY_OVERRIDES_KEY,
+        JSON.stringify(overrides)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_OVERRIDES_KEY, overrides);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
