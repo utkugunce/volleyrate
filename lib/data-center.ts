@@ -9,6 +9,7 @@ import {
 export interface IncrementalMergeResult {
   merged: VBLineupMatchRaw[];
   addedCount: number;
+  updatedDatesCount: number;
   skippedDuplicates: number;
   incompleteCount: number;
   invalidCount: number;
@@ -19,8 +20,12 @@ export function computeIncrementalMerge(
   existing: VBLineupMatchRaw[],
   incomingRawList: unknown[]
 ): IncrementalMergeResult {
-  const existingIds = new Set(existing.map((m) => m.match_id));
+  const merged = [...existing];
+  const indexById = new Map<string, number>();
+  merged.forEach((m, idx) => indexById.set(m.match_id, idx));
+
   const newMatches: VBLineupMatchRaw[] = [];
+  let updatedDatesCount = 0;
   let skippedDuplicates = 0;
   let incompleteCount = 0;
   let invalidCount = 0;
@@ -34,8 +39,23 @@ export function computeIncrementalMerge(
       invalidCount += 1;
       continue;
     }
-    if (existingIds.has(item.match_id)) {
-      skippedDuplicates += 1;
+    const existingIdx = indexById.get(item.match_id);
+    if (existingIdx !== undefined) {
+      const prev = merged[existingIdx];
+      // Safely reconcile postponed match date updates without duplicating or overwriting stats
+      if (
+        item.match_date &&
+        prev.match_date !== item.match_date &&
+        /^\d{4}-\d{2}-\d{2}$/.test(item.match_date)
+      ) {
+        merged[existingIdx] = {
+          ...prev,
+          match_date: item.match_date,
+        };
+        updatedDatesCount += 1;
+      } else {
+        skippedDuplicates += 1;
+      }
       continue;
     }
     try {
@@ -44,7 +64,8 @@ export function computeIncrementalMerge(
         incompleteCount += 1;
         continue;
       }
-      existingIds.add(item.match_id);
+      indexById.set(item.match_id, merged.length);
+      merged.push(item);
       newMatches.push(item);
     } catch {
       invalidCount += 1;
@@ -52,8 +73,9 @@ export function computeIncrementalMerge(
   }
 
   return {
-    merged: [...existing, ...newMatches],
+    merged,
     addedCount: newMatches.length,
+    updatedDatesCount,
     skippedDuplicates,
     incompleteCount,
     invalidCount,

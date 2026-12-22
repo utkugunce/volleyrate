@@ -97,6 +97,7 @@ export function DataCenterView({
       const result = computeIncrementalMerge(rawMatches, list);
       if (
         result.addedCount === 0 &&
+        result.updatedDatesCount === 0 &&
         result.skippedDuplicates === 0 &&
         result.incompleteCount === 0
       ) {
@@ -137,7 +138,7 @@ export function DataCenterView({
     await onCommitMatches(result.merged, meta);
     setPendingMerge(null);
     setStatusMsg(
-      `Artımlı güncelleme tamamlandı: +${result.addedCount} yeni maç eklendi, ${result.skippedDuplicates} mükerrer korundu.`
+      `Artımlı güncelleme tamamlandı: +${result.addedCount} yeni maç, ${result.updatedDatesCount} tarih güncellendi, ${result.skippedDuplicates} mükerrer korundu.`
     );
   };
 
@@ -265,6 +266,7 @@ export function DataCenterView({
               </h3>
               <p className="text-[11px] text-zinc-300 mt-1 font-mono">
                 +{pendingMerge.result.addedCount} yeni maç ·{" "}
+                {pendingMerge.result.updatedDatesCount} tarih güncellemesi ·{" "}
                 {pendingMerge.result.skippedDuplicates} mükerrer atlandı ·{" "}
                 {pendingMerge.result.incompleteCount} eksik ·{" "}
                 {pendingMerge.result.invalidCount} geçersiz

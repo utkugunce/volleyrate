@@ -224,3 +224,37 @@ test("Phase 4: computeIncrementalMerge skips duplicates, incomplete, and preserv
   assert.equal(parsed.matches.length, 2);
   assert.equal(parsed.watchlist["Team A::p1"].note, "Key OH target");
 });
+
+test("Phase 4: computeIncrementalMerge reconciles postponed match date without duplicating or altering stats", () => {
+  const existing = [
+    makeSampleRawMatch(
+      "vblineup:aras-kargo-izmir-vs-fenerbahce-istanbul-2026-11-22",
+      10,
+      "2026-11-22",
+      "Aras Kargo İzmir",
+      "Fenerbahçe İstanbul",
+      0,
+      3,
+      31
+    ),
+  ];
+  const incomingCorrected = [
+    makeSampleRawMatch(
+      "vblineup:aras-kargo-izmir-vs-fenerbahce-istanbul-2026-11-22",
+      10,
+      "2026-12-22",
+      "Aras Kargo İzmir",
+      "Fenerbahçe İstanbul",
+      0,
+      3,
+      99 // must NOT overwrite existing stats
+    ),
+  ];
+  const res = computeIncrementalMerge(existing, incomingCorrected);
+  assert.equal(res.addedCount, 0);
+  assert.equal(res.updatedDatesCount, 1);
+  assert.equal(res.skippedDuplicates, 0);
+  assert.equal(res.merged.length, 1);
+  assert.equal(res.merged[0].match_date, "2026-12-22");
+  assert.equal(res.merged[0].teams[0].players[0].attack_eff_pct, 31);
+});
