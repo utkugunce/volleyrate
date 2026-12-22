@@ -68,6 +68,8 @@ def build_bundle_payload(
     baseline_v2: dict | None,
     setter_enrichment: dict | None,
     setter_baseline: dict | None,
+    libero_enrichment: dict | None = None,
+    libero_baseline: dict | None = None,
     source: str = "vblineup-local-updater",
 ) -> dict:
     validate_unique_matches(matches)
@@ -118,6 +120,8 @@ def build_bundle_payload(
         "baseline": baseline_v2,
         "setterEnrichment": setter_enrichment,
         "setterBaseline": setter_baseline,
+        **({"liberoEnrichment": libero_enrichment} if libero_enrichment is not None else {}),
+        **({"liberoBaseline": libero_baseline} if libero_baseline is not None else {}),
     }
 
 
@@ -131,12 +135,16 @@ def write_bundle_from_dir(data_dir: Path, out_name: str = "volleyrate-bundle.jso
     baseline_v2 = load_json_if_exists(root / "vblineup-v2-baseline.json")
     setter_enrichment = load_json_if_exists(root / "setter_profiles.json")
     setter_baseline = load_json_if_exists(root / "setter-v1-baseline.json")
+    libero_enrichment = load_json_if_exists(root / "libero_profiles.json")
+    libero_baseline = load_json_if_exists(root / "libero-v1-baseline.json")
 
     payload = build_bundle_payload(
         matches=matches,
         baseline_v2=baseline_v2,
         setter_enrichment=setter_enrichment,
         setter_baseline=setter_baseline,
+        libero_enrichment=libero_enrichment,
+        libero_baseline=libero_baseline,
     )
     out_path = root / out_name
     atomic_write_json(out_path, payload)

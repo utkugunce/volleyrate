@@ -1,8 +1,10 @@
 import { DataCenterMeta, WatchlistItem } from "./db";
+import { LiberoEnrichmentFile } from "./libero-comparison";
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
 } from "./rating-router";
+import { NextGenBaseline } from "./scoring-nextgen-pilot";
 import { VBLineupBaseline } from "./scoring-vblineup-v2";
 import { Position } from "./types";
 import {
@@ -117,6 +119,8 @@ export interface VolleyRateBundleV1 {
   baseline: VBLineupBaseline | null;
   setterEnrichment: SetterEnrichmentFile | null;
   setterBaseline: SetterFrozenBaselineBundle | null;
+  liberoEnrichment?: LiberoEnrichmentFile | null;
+  liberoBaseline?: NextGenBaseline | null;
 }
 
 /**
@@ -142,6 +146,8 @@ export interface VolleyRateV3BackupPayload {
   baseline: VBLineupBaseline | null;
   setterEnrichment: SetterEnrichmentFile | null;
   setterBaseline: SetterFrozenBaselineBundle | null;
+  liberoEnrichment?: LiberoEnrichmentFile | null;
+  liberoBaseline?: NextGenBaseline | null;
   watchlist: Record<string, WatchlistItem>;
   playerOverrides: Record<string, Position>;
   preferences: VolleyRatePreferences | null;
