@@ -353,6 +353,14 @@ export function VolleyRateApp() {
     persistHistory([]);
   };
 
+  const handleUpdateWeek = (id: string, week: number | undefined) => {
+    setHistory((prev) => {
+      const next = prev.map((e) => (e.id === id ? { ...e, week } : e));
+      persistHistory(next);
+      return next;
+    });
+  };
+
   const handleLoadDemo = () => {
     handleMatchLoaded(DEMO_MATCH, "Demo Veri (5 Setlik Sultanlar Ligi)");
   };
@@ -393,6 +401,11 @@ export function VolleyRateApp() {
     () => (match ? getMatchHistoryId(match) : null),
     [match]
   );
+
+  const activeMatchWeek = useMemo(() => {
+    if (!activeMatchId) return undefined;
+    return history.find((e) => e.id === activeMatchId)?.week;
+  }, [activeMatchId, history]);
 
   const mvp = useMemo(() => {
     const all = [...ratedHome, ...ratedAway].filter((p) => p.isActive);
@@ -584,6 +597,32 @@ export function VolleyRateApp() {
                     <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
                       {sourceLabel}
                     </span>
+                  )}
+                  {activeMatchId && (
+                    <select
+                      value={activeMatchWeek ?? ""}
+                      onChange={(e) =>
+                        handleUpdateWeek(
+                          activeMatchId,
+                          e.target.value ? parseInt(e.target.value, 10) : undefined
+                        )
+                      }
+                      aria-label="Maç haftası"
+                      className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 focus:outline-none cursor-pointer"
+                    >
+                      <option value="" className="bg-zinc-900 text-zinc-400">
+                        Hafta seç...
+                      </option>
+                      {Array.from({ length: 30 }, (_, i) => i + 1).map((w) => (
+                        <option
+                          key={w}
+                          value={w}
+                          className="bg-zinc-900 text-zinc-100"
+                        >
+                          {w}. Hafta
+                        </option>
+                      ))}
+                    </select>
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs text-zinc-400">
@@ -778,6 +817,7 @@ export function VolleyRateApp() {
         onSelect={handleSelectHistory}
         onDelete={handleDeleteHistory}
         onClearAll={handleClearHistory}
+        onUpdateWeek={handleUpdateWeek}
       />
 
       {/* Bookmarklet Modal */}

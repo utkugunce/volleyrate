@@ -16,6 +16,7 @@ export interface SavedMatchEntry {
   id: string;
   savedAt: string;
   sourceLabel: string;
+  week?: number; // e.g. 1..30 (optional user/auto assigned league week)
   match: MatchData;
   homeOverrides: Record<string, Position>;
   awayOverrides: Record<string, Position>;
@@ -32,6 +33,28 @@ export interface SavedMatchEntry {
     home: SavedPlayerRating[];
     away: SavedPlayerRating[];
   };
+}
+
+/**
+ * Attempts to detect league week number from match title or metadata.
+ * Matches patterns like "20. Hafta", "Hafta 20", "Round 12", "Week 5".
+ */
+export function detectWeekFromMatch(match: MatchData): number | undefined {
+  const text = `${match.matchTitle ?? ""}`;
+  const patterns = [
+    /(\d{1,2})\s*\.\s*hafta/i,
+    /hafta\s*(\d{1,2})/i,
+    /round\s*(\d{1,2})/i,
+    /week\s*(\d{1,2})/i,
+  ];
+  for (const pat of patterns) {
+    const m = text.match(pat);
+    if (m?.[1]) {
+      const n = parseInt(m[1], 10);
+      if (n >= 1 && n <= 40) return n;
+    }
+  }
+  return undefined;
 }
 
 export function getMatchHistoryId(match: MatchData): string {
@@ -130,7 +153,8 @@ export function buildHistoryEntry(
   ratedHome: RatedPlayer[],
   ratedAway: RatedPlayer[],
   homeOverrides: Record<string, Position>,
-  awayOverrides: Record<string, Position>
+  awayOverrides: Record<string, Position>,
+  week?: number
 ): SavedMatchEntry {
   const activeHome = ratedHome.filter((p) => p.isActive);
   const activeAway = ratedAway.filter((p) => p.isActive);
@@ -161,6 +185,7 @@ export function buildHistoryEntry(
     id: getMatchHistoryId(match),
     savedAt: new Date().toISOString(),
     sourceLabel,
+    week: week ?? detectWeekFromMatch(match),
     match,
     homeOverrides,
     awayOverrides,
@@ -184,6 +209,12 @@ export function upsertHistoryEntry(
   existing: SavedMatchEntry[],
   entry: SavedMatchEntry
 ): SavedMatchEntry[] {
+  const prev = existing.find((e) => e.id === entry.id);
+  const merged: SavedMatchEntry = {
+    ...entry,
+    // Preserve manually assigned week if incoming update has none
+    week: entry.week ?? prev?.week,
+  };
   const filtered = existing.filter((e) => e.id !== entry.id);
-  return [entry, ...filtered].slice(0, MAX_HISTORY_ITEMS);
+  return [merged, ...filtered].slice(0, MAX_HISTORY_ITEMS);
 }

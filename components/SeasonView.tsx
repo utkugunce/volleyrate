@@ -3,6 +3,7 @@
 import { Fragment, useMemo, useState } from "react";
 import {
   BarChart3,
+  Calendar,
   ChevronDown,
   ChevronUp,
   Download,
@@ -21,6 +22,7 @@ import {
   getRatingBadgeClasses,
 } from "@/lib/scoring";
 import { Position, ScoringConfig } from "@/lib/types";
+import { DreamTeamCard } from "./DreamTeamCard";
 
 interface SeasonViewProps {
   entries: SavedMatchEntry[];
@@ -71,15 +73,42 @@ export function SeasonView({
   const [search, setSearch] = useState("");
   const [posFilter, setPosFilter] = useState<"ALL" | Position>("ALL");
   const [teamFilter, setTeamFilter] = useState<string>("ALL");
+  const [weekFilter, setWeekFilter] = useState<"ALL" | "NONE" | number>("ALL");
   const [minMatches, setMinMatches] = useState<number>(1);
   const [sortBy, setSortBy] = useState<SortKey>("avgRating");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const availableWeeks = useMemo(() => {
+    const set = new Set<number>();
+    let hasNone = false;
+    for (const e of entries) {
+      if (e.week) set.add(e.week);
+      else hasNone = true;
+    }
+    return {
+      weeks: Array.from(set).sort((a, b) => a - b),
+      hasNone,
+    };
+  }, [entries]);
+
+  const scopedEntries = useMemo(() => {
+    if (weekFilter === "ALL") return entries;
+    if (weekFilter === "NONE") return entries.filter((e) => e.week === undefined);
+    return entries.filter((e) => e.week === weekFilter);
+  }, [entries, weekFilter]);
+
   const season = useMemo(
-    () => aggregateSeasonStats(entries, config),
-    [entries, config]
+    () => aggregateSeasonStats(scopedEntries, config),
+    [scopedEntries, config]
   );
+
+  const dreamTitle =
+    typeof weekFilter === "number"
+      ? `${weekFilter}. Haftanın En İyi 7'lisi`
+      : weekFilter === "NONE"
+        ? "Haftasız Maçların En İyi 7'lisi"
+        : "Sezonun En İyi 7'lisi";
 
   const filteredPlayers = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("tr-TR");
@@ -172,7 +201,10 @@ export function SeasonView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `volleyrate-sezon-istatistikleri.csv`;
+    a.download =
+      typeof weekFilter === "number"
+        ? `volleyrate-hafta-${weekFilter}.csv`
+        : `volleyrate-sezon-istatistikleri.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -206,6 +238,57 @@ export function SeasonView({
 
   return (
     <div className="space-y-5">
+      {/* Week Filter Bar */}
+      {(availableWeeks.weeks.length > 0 || availableWeeks.hasNone) && (
+        <div className="flex items-center gap-2 flex-wrap px-0.5">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 mr-1">
+            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+            Hafta:
+          </span>
+          <button
+            type="button"
+            onClick={() => setWeekFilter("ALL")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+              weekFilter === "ALL"
+                ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/40"
+                : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+            }`}
+          >
+            Tüm Haftalar ({entries.length})
+          </button>
+          {availableWeeks.weeks.map((w) => {
+            const cnt = entries.filter((e) => e.week === w).length;
+            return (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setWeekFilter(w)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer ${
+                  weekFilter === w
+                    ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/40"
+                    : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+                }`}
+              >
+                {w}. Hafta ({cnt})
+              </button>
+            );
+          })}
+          {availableWeeks.hasNone && availableWeeks.weeks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setWeekFilter("NONE")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                weekFilter === "NONE"
+                  ? "bg-amber-500/20 text-amber-200 border-amber-500/40"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              Haftasız ({entries.filter((e) => e.week === undefined).length})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-4 space-y-1">
@@ -266,6 +349,9 @@ export function SeasonView({
           </div>
         </div>
       </div>
+
+      {/* Dream Team (En İyi 7) */}
+      <DreamTeamCard players={season.players} title={dreamTitle} />
 
       {/* Team Summary Strip */}
       {season.teams.length > 0 && (
