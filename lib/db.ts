@@ -1,5 +1,7 @@
 import { SavedMatchEntry } from "./history";
+import { VBLineupBaseline } from "./scoring-vblineup-v2";
 import { Position } from "./types";
+import { VBLineupMatchRaw } from "./vblineup-adapter";
 
 const DB_NAME = "volleyrate_db";
 const DB_VERSION = 1;
@@ -8,6 +10,8 @@ const STORE_META = "meta";
 
 const META_MIGRATED_KEY = "migrated_from_localstorage_v1";
 const META_OVERRIDES_KEY = "player_overrides_v1";
+const META_VBLINEUP_MATCHES_KEY = "vblineup_matches_v1";
+const META_VBLINEUP_BASELINE_KEY = "vblineup_baseline_v2";
 
 export const LEGACY_HISTORY_KEY = "volleyrate_match_history_v1";
 export const LEGACY_OVERRIDES_KEY = "volleyrate_player_overrides_v1";
@@ -239,6 +243,64 @@ export async function dbSavePlayerOverrides(
   try {
     const db = await openDB();
     await setMeta(db, META_OVERRIDES_KEY, overrides);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadVBLineupDataset(): Promise<VBLineupMatchRaw[]> {
+  if (!isIndexedDBAvailable()) return [];
+  try {
+    const db = await openDB();
+    const saved = await getMeta<VBLineupMatchRaw[]>(
+      db,
+      META_VBLINEUP_MATCHES_KEY
+    );
+    db.close();
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function dbSaveVBLineupDataset(
+  matches: VBLineupMatchRaw[]
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_VBLINEUP_MATCHES_KEY, matches);
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function dbLoadVBLineupBaseline(): Promise<VBLineupBaseline | null> {
+  if (!isIndexedDBAvailable()) return null;
+  try {
+    const db = await openDB();
+    const saved = await getMeta<VBLineupBaseline>(
+      db,
+      META_VBLINEUP_BASELINE_KEY
+    );
+    db.close();
+    return saved && typeof saved === "object" && saved.baselineVersion
+      ? saved
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function dbSaveVBLineupBaseline(
+  baseline: VBLineupBaseline | null
+): Promise<void> {
+  if (!isIndexedDBAvailable()) return;
+  try {
+    const db = await openDB();
+    await setMeta(db, META_VBLINEUP_BASELINE_KEY, baseline);
     db.close();
   } catch {
     // Ignore IDB errors

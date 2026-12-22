@@ -39,6 +39,7 @@ import { BookmarkletModal } from "./BookmarkletModal";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { SeasonView } from "./SeasonView";
 import { TeamCard } from "./TeamCard";
+import { VBLineupV2Panel } from "./VBLineupV2Panel";
 
 const ACTIVE_CONFIG: ScoringConfig = DEFAULT_CONFIG;
 
@@ -74,6 +75,7 @@ export function VolleyRateApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SavedMatchEntry[]>([]);
   const [playerOverrides, setPlayerOverrides] = useState<Record<string, Position>>({});
+  const [engineMode, setEngineMode] = useState<"v1" | "v2">("v1");
   const [viewMode, setViewMode] = useState<"match" | "season">("match");
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -522,6 +524,36 @@ export function VolleyRateApp() {
 
           {/* Controls */}
           <div className="flex items-center gap-2 overflow-x-auto">
+            {/* Local Pilot Engine Selector (v1 remains default) */}
+            <div
+              className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900 border border-zinc-800 shrink-0"
+              role="group"
+              aria-label="Puanlama motoru seçimi"
+            >
+              <button
+                type="button"
+                onClick={() => setEngineMode("v1")}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  engineMode === "v1"
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                v1
+              </button>
+              <button
+                type="button"
+                onClick={() => setEngineMode("v2")}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  engineMode === "v2"
+                    ? "bg-cyan-500/20 text-cyan-300"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                v2 Pilot
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
@@ -563,7 +595,11 @@ export function VolleyRateApp() {
           </div>
         )}
 
-        {/* Mode Switcher */}
+        {engineMode === "v2" ? (
+          <VBLineupV2Panel />
+        ) : (
+          <>
+            {/* Mode Switcher */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/90 border border-zinc-800">
             <button
@@ -850,6 +886,8 @@ export function VolleyRateApp() {
               Tek Tık Yer İmi Kur
             </button>
           </div>
+        )}
+          </>
         )}
       </main>
 
