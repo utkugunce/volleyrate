@@ -7,6 +7,7 @@ import {
   VBLineupRatedPlayer,
   VBLineupSkillKey,
 } from "@/lib/scoring-vblineup-v2";
+import { UnifiedRatedPlayer } from "@/lib/rating-router";
 import {
   getPositionBadgeClasses,
   getRatingBadgeClasses,
@@ -24,7 +25,7 @@ const SKILL_LABELS: Record<VBLineupSkillKey, string> = {
 interface RatingDetailDrawerProps {
   open: boolean;
   onClose: () => void;
-  player: VBLineupRatedPlayer | null;
+  player: UnifiedRatedPlayer | VBLineupRatedPlayer | null;
   rawPlayer: VBLineupNormalizedPlayer | null;
   teamName: string;
   matchTitle: string;
@@ -187,6 +188,63 @@ export function RatingDetailDrawer({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Separate Setting Breakdown when Setter v1 enrichment is active */}
+          {"setterV1" in player && player.setterV1 && (
+            <section className="rounded-lg bg-blue-500/10 border border-blue-500/30 p-3 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-blue-300">
+                  Pas Katkısı (Setter v1 · λ=0.50 Dondurulmuş)
+                </span>
+                <span className="text-[9px] font-mono text-zinc-400">
+                  {player.setterV1.sufficientCoverage
+                    ? "Yeterli kapsam"
+                    : "Geçici"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
+                <div className="rounded bg-zinc-950/60 border border-zinc-800 px-2 py-1.5">
+                  <div className="text-zinc-500">Asist Verimliliği (%45)</div>
+                  <div className="text-zinc-100 font-bold">
+                    {player.setterV1.rawSetting.assistPct !== null
+                      ? `%${player.setterV1.rawSetting.assistPct.toFixed(1)}`
+                      : "eksik"}{" "}
+                    <span className="text-emerald-300">
+                      ({player.setterV1.breakdown.assistEffContrib >= 0 ? "+" : ""}
+                      {player.setterV1.breakdown.assistEffContrib.toFixed(2)})
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded bg-zinc-950/60 border border-zinc-800 px-2 py-1.5">
+                  <div className="text-zinc-500">Pas Hatası / Set (%20)</div>
+                  <div className="text-zinc-100 font-bold">
+                    {player.setterV1.rawSetting.settingErrors !== null
+                      ? player.setterV1.rawSetting.settingErrors
+                      : "eksik"}{" "}
+                    <span className="text-cyan-300">
+                      ({player.setterV1.breakdown.settingErrContrib >= 0 ? "+" : ""}
+                      {player.setterV1.breakdown.settingErrContrib.toFixed(2)})
+                    </span>
+                  </div>
+                </div>
+              </div>
+              {(player.setterV1.missingSkills.length > 0 ||
+                player.setterV1.lowExposure) && (
+                <div className="flex items-center gap-1.5 flex-wrap text-[9px] font-mono">
+                  {player.setterV1.missingSkills.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-700">
+                      eksik: {player.setterV1.missingSkills.join(", ")}
+                    </span>
+                  )}
+                  {player.setterV1.lowExposure && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      düşük süre (&lt;3 set)
+                    </span>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
           {/* 5-Skill Contribution Breakdown */}
