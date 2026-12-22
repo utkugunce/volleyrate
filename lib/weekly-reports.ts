@@ -11,6 +11,7 @@ import {
   VBLineupRatedPlayer,
 } from "./scoring-vblineup-v2";
 import { ScoutingPlayerRecord } from "./player-scouting";
+import { TeamMatchRatingV1 } from "./scoring-team-v1";
 import { Position } from "./types";
 import { VBLineupNormalizedMatch } from "./vblineup-adapter";
 
@@ -56,6 +57,8 @@ export interface WeeklyTeamStandout {
   attackEffPct: number | null;
   blocksPerSet: number;
   acesPerSet: number;
+  /** Shared frozen Team Rating v1 pilot result (independent of player average). */
+  teamRatingV1?: TeamMatchRatingV1 | null;
 }
 
 export interface WeeklyReportData {
@@ -107,8 +110,15 @@ export function buildWeeklyReport(
     preCtx?: Map<string, PreMatchTeamContext>;
     setterEnrichment?: SetterEnrichmentFile | null;
     setterBaseline?: SetterFrozenBaselineBundle | null;
+    teamRatings?: TeamMatchRatingV1[];
   }
 ): WeeklyReportData {
+  const teamRatingMap = new Map<string, TeamMatchRatingV1>();
+  if (setterOpts?.teamRatings) {
+    for (const tr of setterOpts.teamRatings) {
+      teamRatingMap.set(`${tr.matchId}::${tr.team}`, tr);
+    }
+  }
   const weekMatches =
     week === null
       ? allMatches.slice(0, 7)
@@ -236,6 +246,7 @@ export function buildWeeklyReport(
         attackEffPct: atkDen > 0 ? atkNum / atkDen : null,
         blocksPerSet: blocksSum / totalSets,
         acesPerSet: acesSum / totalSets,
+        teamRatingV1: teamRatingMap.get(`${m.matchId}::${s.side.name}`) ?? null,
       });
     }
   }
@@ -284,10 +295,22 @@ export function buildWeeklyReport(
     .sort((a, b) => a.vsSeasonDelta - b.vsSeasonDelta)
     .slice(0, 5);
 
-  const allTeamPerformances = [...standoutTeams].sort(compareWeeklyTeamStandouts);
+  const allTeamPerformances = [...standoutTeams].sort((a, b) => {
+    if (a.teamRatingV1 && b.teamRatingV1) {
+      if (Math.abs(a.teamRatingV1.exactRating - b.teamRatingV1.exactRating) > 1e-9) {
+        return b.teamRatingV1.exactRating - a.teamRatingV1.exactRating;
+      }
+      return a.team.localeCompare(b.team, "tr");
+    }
+    return compareWeeklyTeamStandouts(a, b);
+  });
   const strongLosses = [...allTeamPerformances]
     .filter((t) => !t.won)
-    .sort((a, b) => b.avgRating - a.avgRating)
+    .sort((a, b) =>
+      a.teamRatingV1 && b.teamRatingV1
+        ? b.teamRatingV1.exactRating - a.teamRatingV1.exactRating
+        : b.avgRating - a.avgRating
+    )
     .slice(0, 4);
 
   return {
@@ -316,6 +339,7 @@ export function buildWeeklyReportCsv(report: WeeklyReportData): string {
     "Skor",
     "Set Farkı",
     "Sayı Farkı/Set",
+    "Takım Puanı (v1 Deneysel)",
     "Oyuncu Puan Ortalaması (Set Ağırlıklı)",
     "Hücum %",
     "Blok/Set",
@@ -329,6 +353,7 @@ export function buildWeeklyReportCsv(report: WeeklyReportData): string {
     t.scoreLabel,
     t.setDiff > 0 ? `+${t.setDiff}` : String(t.setDiff),
     t.pointDiffPerSet !== null ? t.pointDiffPerSet.toFixed(2) : "",
+    t.teamRatingV1 ? t.teamRatingV1.exactRating.toFixed(2) : "",
     t.avgRating.toFixed(2),
     t.attackEffPct !== null ? t.attackEffPct.toFixed(1) : "",
     t.blocksPerSet.toFixed(2),

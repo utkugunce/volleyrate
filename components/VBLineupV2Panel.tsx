@@ -121,6 +121,11 @@ import { CloudSnapshotRecord } from "@/lib/db";
 import { LiberoPilotView } from "./LiberoPilotView";
 import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
 import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
+import {
+  computeAllTeamRatingsV1,
+  TEAM_RATING_ENGINE_VERSION,
+  TeamMatchRatingV1,
+} from "@/lib/scoring-team-v1";
 
 type NavTab =
   | "dashboard"
@@ -887,6 +892,19 @@ export function VBLineupV2Panel() {
     if (leagueFilter === "ALL") return normalizedMatches;
     return normalizedMatches.filter((m) => m.competition === leagueFilter);
   }, [normalizedMatches, leagueFilter]);
+
+  // Single shared chronological Team Rating v1 calculation (cached per dataset revision)
+  const allTeamRatings = useMemo(
+    () => computeAllTeamRatingsV1(leagueMatches),
+    [leagueMatches]
+  );
+  const teamRatingIndex = useMemo(() => {
+    const map = new Map<string, TeamMatchRatingV1>();
+    for (const r of allTeamRatings) {
+      map.set(`${r.matchId}::${r.team}`, r);
+    }
+    return map;
+  }, [allTeamRatings]);
 
   const availableWeeks = useMemo(() => {
     const set = new Set<number>();
@@ -1977,6 +1995,36 @@ export function VBLineupV2Panel() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start min-w-0">
+          {(() => {
+            const hTr = teamRatingIndex.get(`${activeMatch.matchId}::${activeMatch.home.name}`);
+            const aTr = teamRatingIndex.get(`${activeMatch.matchId}::${activeMatch.away.name}`);
+            if (!hTr || !aTr) return null;
+            return (
+              <div className="lg:col-span-2 rounded-xl vr-panel border border-cyan-500/20 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                    Takım Puanı v1 (Deneysel)
+                  </span>
+                  <span className="font-mono text-zinc-400">
+                    {TEAM_RATING_ENGINE_VERSION} · simetrik 2.5–9.5
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 flex-wrap font-mono">
+                  <span className="text-zinc-200">
+                    {hTr.team}:{" "}
+                    <strong className="text-emerald-300">{hTr.exactRating.toFixed(2)}</strong>{" "}
+                    <span className="text-zinc-500 text-[10px]">
+                      (R:{hTr.resultComponent >= 0 ? "+" : ""}{hTr.resultComponent.toFixed(2)} T:{hTr.technicalComponent >= 0 ? "+" : ""}{hTr.technicalComponent.toFixed(2)} C:{hTr.contextComponent >= 0 ? "+" : ""}{hTr.contextComponent.toFixed(2)} · bekl. %{Math.round(hTr.expectedWinProb * 100)})
+                    </span>
+                  </span>
+                  <span className="text-zinc-200">
+                    {aTr.team}:{" "}
+                    <strong className="text-amber-300">{aTr.exactRating.toFixed(2)}</strong>
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
           {renderCompactTeamTable(
             activeMatch.home.name,
             activeMatch.homeSets,
@@ -2563,6 +2611,7 @@ export function VBLineupV2Panel() {
               preCtx={preMatchCtx}
               setterEnrichment={setterEnrichment}
               setterBaseline={setterBaseline}
+              teamRatings={allTeamRatings}
               onOpenMatch={openMatch}
               onOpenPlayer={openProfile}
             />
