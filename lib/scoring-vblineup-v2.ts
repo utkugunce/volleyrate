@@ -640,7 +640,7 @@ export function buildDreamTeamVBLineup(players: VBLineupRatedPlayer[]): Array<{
   const l = pick("L", 1)[0] ?? null;
 
   return [
-    { position: "S", player: s, provisional: true }, // Always provisional in VBLineup (no setting/assist data)
+    { position: "S", player: s, provisional: Boolean(s?.limitedCoverage) },
     { position: "OPP", player: opp, provisional: Boolean(opp?.limitedCoverage) },
     { position: "OH", player: ohs[0] ?? null, provisional: Boolean(ohs[0]?.limitedCoverage) },
     { position: "OH", player: ohs[1] ?? null, provisional: Boolean(ohs[1]?.limitedCoverage) },

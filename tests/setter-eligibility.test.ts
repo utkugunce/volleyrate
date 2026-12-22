@@ -9,7 +9,10 @@ import {
 import {
   SETTER_V1_ENGINE_VERSION,
 } from "../lib/scoring-setter-v1";
-import { VBLINEUP_FALLBACK_BASELINE } from "../lib/scoring-vblineup-v2";
+import {
+  buildDreamTeamVBLineup,
+  VBLINEUP_FALLBACK_BASELINE,
+} from "../lib/scoring-vblineup-v2";
 import { normalizeVBLineupMatch, VBLineupMatchRaw } from "../lib/vblineup-adapter";
 
 const setterBaseline: SetterFrozenBaselineBundle = {
@@ -144,6 +147,33 @@ test("100% coverage setter is NOT provisional/limited and qualifies for MVP", ()
   const home = teamReport.teams.find((t) => t.name === "Home")!;
   const kp = home.keyPlayers.find((p) => p.playerId === "setter-full")!;
   assert.equal(kp.isLimited, false);
+
+  // Dream Team slot must derive provisional from limitedCoverage, NOT hardcoded S
+  const dt = buildDreamTeamVBLineup([
+    {
+      playerId: s.playerId,
+      name: s.name,
+      jerseyNumber: 1,
+      position: "S",
+      sourcePosition: "S",
+      setsPlayed: s.setsTotal,
+      isActive: true,
+      engineVersion: "vblineup-v2.0.0-pilot",
+      baselineVersion: setterBaseline.baselineVersion,
+      coverage: s.avgCoverage,
+      confidence: 1,
+      limitedCoverage: s.isLimited,
+      provisional: s.isProvisional,
+      provisionalReasons: [],
+      rawZ: 0,
+      calibratedZ: 0,
+      exactRating: s.avgRating,
+      displayRating: Math.round(s.avgRating),
+      skills: {} as never,
+    },
+  ]);
+  const sSlot = dt.find((slot) => slot.position === "S")!;
+  assert.equal(sSlot.provisional, false);
 });
 
 test("92% coverage setter (missing dig only, both setting stats present) is NOT provisional/limited", () => {
