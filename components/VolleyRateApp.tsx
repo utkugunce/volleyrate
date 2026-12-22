@@ -518,6 +518,10 @@ export function VolleyRateApp() {
     return all[0];
   }, [ratedHome, ratedAway]);
 
+  if (engineMode === "v2") {
+    return <VBLineupV2Panel />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
       {/* Top Bar */}
