@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlignJustify,
@@ -27,11 +27,14 @@ import {
 } from "lucide-react";
 import {
   DataCenterMeta,
+  dbClearCloudSnapshotAtomic,
+  dbLoadCloudSnapshot,
   dbLoadDataCenterMeta,
   dbLoadLiberoBaseline,
   dbLoadLiberoEnrichment,
   dbLoadPlayerOverrides,
   dbLoadSetterBaseline,
+  dbSaveCloudSnapshotAtomic,
   dbLoadSetterEnrichment,
   dbLoadVBLineupBaseline,
   dbLoadVBLineupDataset,
@@ -100,6 +103,21 @@ import { CourtSlot, VolleyballCourt } from "./VolleyballCourt";
 import { WeeklyReportView } from "./WeeklyReportView";
 import { TacticalAnalyticsView } from "./TacticalAnalyticsView";
 import { OpponentAdjustedView } from "./OpponentAdjustedView";
+import {
+  fetchCloudManifest,
+  fetchVerifiedCloudBundle,
+  loadStoredCloudSession,
+  refreshCloudSession,
+  STORAGE_CLOUD_LAST_SHA_KEY,
+  STORAGE_CLOUD_ORIGIN_KEY,
+} from "@/lib/cloud-sync";
+import {
+  deriveCombinedDatasets,
+  isCloudEpochActive,
+  isCloudSnapshotUpToDate,
+  LocalDatasetsBundle,
+} from "@/lib/cloud-snapshot";
+import { CloudSnapshotRecord } from "@/lib/db";
 import { LiberoPilotView } from "./LiberoPilotView";
 import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
 import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
@@ -323,36 +341,72 @@ export function VBLineupV2Panel() {
     }
   };
 
-  // Load persisted data from IndexedDB on mount
+  // Load persisted data from IndexedDB on mount (independent manual/local + atomic cloud snapshot)
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const [mList, bLoaded, wLoaded, metaLoaded, sEnrich, sBase, pOverrides, lEnrich, lBase] =
-          await Promise.all([
-            dbLoadVBLineupDataset(),
-            dbLoadVBLineupBaseline(),
-            dbLoadWatchlist(),
-            dbLoadDataCenterMeta(),
-            dbLoadSetterEnrichment<SetterEnrichmentFile>(),
-            dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
-            dbLoadPlayerOverrides(),
-            dbLoadLiberoEnrichment<LiberoEnrichmentFile>(),
-            dbLoadLiberoBaseline<NextGenBaseline>(),
-          ]);
+        const [
+          mList,
+          bLoaded,
+          wLoaded,
+          metaLoaded,
+          sEnrich,
+          sBase,
+          pOverrides,
+          lEnrich,
+          lBase,
+          cloudLoaded,
+        ] = await Promise.all([
+          dbLoadVBLineupDataset(),
+          dbLoadVBLineupBaseline(),
+          dbLoadWatchlist(),
+          dbLoadDataCenterMeta(),
+          dbLoadSetterEnrichment<SetterEnrichmentFile>(),
+          dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
+          dbLoadPlayerOverrides(),
+          dbLoadLiberoEnrichment<LiberoEnrichmentFile>(),
+          dbLoadLiberoBaseline<NextGenBaseline>(),
+          dbLoadCloudSnapshot().catch(() => null),
+        ]);
         if (cancelled) return;
-        if (mList.length > 0) {
-          setRawMatches(mList);
-          setSelectedMatchId(mList[0].match_id);
+        const localBundle: LocalDatasetsBundle = {
+          matches: mList,
+          baseline: bLoaded,
+          setterEnrichment: sEnrich,
+          setterBaseline: sBase,
+          liberoEnrichment: lEnrich,
+          liberoBaseline: lBase,
+        };
+        localDatasetsRef.current = localBundle;
+        cloudSnapshotRef.current = cloudLoaded;
+        const cloudBundle: LocalDatasetsBundle | null = cloudLoaded
+          ? {
+              matches: cloudLoaded.matches,
+              baseline: cloudLoaded.baseline,
+              setterEnrichment:
+                (cloudLoaded.setterEnrichment as SetterEnrichmentFile | null) ?? null,
+              setterBaseline:
+                (cloudLoaded.setterBaseline as SetterFrozenBaselineBundle | null) ?? null,
+              liberoEnrichment:
+                (cloudLoaded.liberoEnrichment as LiberoEnrichmentFile | null) ?? null,
+              liberoBaseline:
+                (cloudLoaded.liberoBaseline as NextGenBaseline | null) ?? null,
+            }
+          : null;
+        const combined = deriveCombinedDatasets(localBundle, cloudBundle);
+        if (combined.matches.length > 0) {
+          setRawMatches(combined.matches);
+          setSelectedMatchId(combined.matches[0].match_id);
         }
-        if (bLoaded) setBaseline(bLoaded);
+        if (combined.baseline) setBaseline(combined.baseline);
+        if (combined.setterEnrichment) setSetterEnrichment(combined.setterEnrichment);
+        if (combined.setterBaseline) setSetterBaseline(combined.setterBaseline);
+        if (combined.liberoEnrichment) setLiberoEnrichment(combined.liberoEnrichment);
+        if (combined.liberoBaseline) setLiberoBaseline(combined.liberoBaseline);
         if (wLoaded) setWatchlist(wLoaded);
         if (metaLoaded) setDcMeta(metaLoaded);
-        if (sEnrich) setSetterEnrichment(sEnrich);
-        if (sBase) setSetterBaseline(sBase);
         if (pOverrides) setPlayerOverrides(pOverrides);
-        if (lEnrich) setLiberoEnrichment(lEnrich);
-        if (lBase) setLiberoBaseline(lBase);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -562,6 +616,221 @@ export function VBLineupV2Panel() {
       syncInFlightRef.current = false;
     }
   };
+
+  // Root-level refs for independent local/manual vs cloud snapshot sources
+  const liberoEnrichRef = useRef<LiberoEnrichmentFile | null>(null);
+  liberoEnrichRef.current = liberoEnrichment;
+  const liberoBaseRef = useRef<NextGenBaseline | null>(null);
+  liberoBaseRef.current = liberoBaseline;
+  const localDatasetsRef = useRef<LocalDatasetsBundle>({
+    matches: [],
+    baseline: null,
+    setterEnrichment: null,
+    setterBaseline: null,
+    liberoEnrichment: null,
+    liberoBaseline: null,
+  });
+  const cloudSnapshotRef = useRef<CloudSnapshotRecord | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
+  const cloudEpochRef = useRef(0);
+
+  const getCloudEpoch = useCallback(() => cloudEpochRef.current, []);
+
+  const applyCombinedToState = useCallback(
+    (local: LocalDatasetsBundle, cloud: CloudSnapshotRecord | null, wasEmpty: boolean) => {
+      const cloudBundle: LocalDatasetsBundle | null = cloud
+        ? {
+            matches: cloud.matches,
+            baseline: cloud.baseline,
+            setterEnrichment:
+              (cloud.setterEnrichment as SetterEnrichmentFile | null) ?? null,
+            setterBaseline:
+              (cloud.setterBaseline as SetterFrozenBaselineBundle | null) ?? null,
+            liberoEnrichment:
+              (cloud.liberoEnrichment as LiberoEnrichmentFile | null) ?? null,
+            liberoBaseline:
+              (cloud.liberoBaseline as NextGenBaseline | null) ?? null,
+          }
+        : null;
+      const combined = deriveCombinedDatasets(local, cloudBundle);
+      setRawMatches(combined.matches);
+      setSelectedMatchId((prev) =>
+        combined.matches.some((m) => m.match_id === prev)
+          ? prev
+          : combined.matches[0]?.match_id ?? ""
+      );
+      setBaseline(combined.baseline ?? VBLINEUP_FALLBACK_BASELINE);
+      setSetterEnrichment(combined.setterEnrichment);
+      setSetterBaseline(combined.setterBaseline);
+      setLiberoEnrichment(combined.liberoEnrichment);
+      setLiberoBaseline(combined.liberoBaseline);
+      if (wasEmpty && combined.matches.length > 0) {
+        setActiveTab("dashboard");
+      }
+    },
+    []
+  );
+
+  const applyCloudBundleText = useCallback(
+    async (
+      rawText: string,
+      sha256: string,
+      expectedEpoch?: number
+    ): Promise<{ applied: boolean; reason?: string }> => {
+      const startEpoch = expectedEpoch ?? cloudEpochRef.current;
+      if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) {
+        return { applied: false, reason: "epoch_aborted" };
+      }
+
+      const local = localDatasetsRef.current;
+      // Classify cloud bundle standalone (never bake local matches into the cloud snapshot)
+      const plan = classifyAndPlanImportFiles({
+        inputs: [{ fileName: "volleyrate-bundle.json", rawText }],
+        currentMatches: [],
+        currentBaselineV2: local.baseline?.calibrated ? local.baseline : null,
+        currentSetterEnrichment: null,
+        currentSetterBaseline: local.setterBaseline,
+      });
+      if (!plan.hasValidData) {
+        throw new Error("Bulut paketinde geçerli VolleyRate verisi bulunamadı.");
+      }
+
+      // Reject conflicting frozen baselines across ALL THREE frozen baselines
+      const existingLibBaseVersion = local.liberoBaseline?.baselineVersion;
+      const incomingLibBaseVersion = plan.liberoBaselineToSave?.baselineVersion;
+      const liberoBaselineConflict = Boolean(
+        existingLibBaseVersion &&
+          incomingLibBaseVersion &&
+          existingLibBaseVersion !== incomingLibBaseVersion
+      );
+      const baselineConflict = Boolean(
+        (plan.baselineV2Change &&
+          !plan.baselineV2Change.isSameAsCurrent &&
+          plan.baselineV2Change.requiresConfirmation) ||
+          (plan.setterBaselineChange &&
+            !plan.setterBaselineChange.isSameAsCurrent &&
+            plan.setterBaselineChange.requiresConfirmation) ||
+          liberoBaselineConflict
+      );
+      if (baselineConflict) {
+        throw new Error(
+          "Dondurulmuş baseline çakışması nedeniyle otomatik içe aktarım reddedildi (mevcut baseline korundu)."
+        );
+      }
+
+      if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) {
+        return { applied: false, reason: "epoch_aborted" };
+      }
+
+      const savedAt = new Date().toISOString();
+      const snapshot: CloudSnapshotRecord = {
+        sha256,
+        savedAt,
+        matches: plan.matchesMerge?.merged ?? [],
+        baseline:
+          plan.baselineV2Change && !plan.baselineV2Change.requiresConfirmation
+            ? plan.baselineV2Change.next
+            : null,
+        setterEnrichment: plan.setterMerge?.merged ?? null,
+        setterBaseline:
+          plan.setterBaselineChange && !plan.setterBaselineChange.requiresConfirmation
+            ? plan.setterBaselineChange.next
+            : null,
+        liberoEnrichment: plan.liberoEnrichmentToSave ?? null,
+        liberoBaseline:
+          plan.liberoBaselineToSave && !liberoBaselineConflict
+            ? plan.liberoBaselineToSave
+            : null,
+      };
+
+      // Single REAL IndexedDB transaction persisting all 6 cloud datasets + authoritative SHA
+      await dbSaveCloudSnapshotAtomic(snapshot);
+
+      // Abort UI update & SHA marker if user signed out during transaction
+      if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) {
+        try {
+          await dbClearCloudSnapshotAtomic();
+        } catch {
+          // best effort cleanup after concurrent logout
+        }
+        return { applied: false, reason: "epoch_aborted" };
+      }
+
+      const wasEmpty = rawMatchesRef.current.length === 0;
+      cloudSnapshotRef.current = snapshot;
+      applyCombinedToState(localDatasetsRef.current, snapshot, wasEmpty);
+      setDcMeta({
+        lastUpdatedAt: savedAt,
+        lastImportSource: "Özel Bulut Senkronizasyonu",
+        lastAddedCount: plan.matchesMerge?.addedCount ?? 0,
+        lastSkippedDuplicates: plan.matchesMerge?.skippedDuplicates ?? 0,
+      });
+      try {
+        window.localStorage.setItem(STORAGE_CLOUD_LAST_SHA_KEY, sha256);
+        window.localStorage.setItem(STORAGE_CLOUD_ORIGIN_KEY, "true");
+      } catch {
+        // ignore
+      }
+      return { applied: true };
+    },
+    [applyCombinedToState]
+  );
+
+  const handleClearCloudCache = useCallback(async () => {
+    // Invalidate BOTH root and manual/card sync immediately
+    cloudEpochRef.current += 1;
+    // Do NOT swallow errors — let CloudSyncCard surface failure accurately
+    await dbClearCloudSnapshotAtomic();
+    cloudSnapshotRef.current = null;
+    try {
+      window.localStorage.removeItem(STORAGE_CLOUD_LAST_SHA_KEY);
+      window.localStorage.removeItem(STORAGE_CLOUD_ORIGIN_KEY);
+    } catch {
+      // ignore
+    }
+    // Immediately rebuild ALL SIX displayed datasets from manual/local storage ONLY
+    applyCombinedToState(localDatasetsRef.current, null, false);
+  }, [applyCombinedToState]);
+
+  // Always-mounted root cloud auto-sync (startup, focus, visibilitychange)
+  useEffect(() => {
+    if (isBootstrapping || isLoopbackOrigin()) return;
+    const runRootCloudSync = async () => {
+      const stored = loadStoredCloudSession();
+      if (!stored || cloudSyncInFlightRef.current) return;
+      // Capture epoch BEFORE auth refresh, manifest fetch, and bundle download
+      const startEpoch = cloudEpochRef.current;
+      cloudSyncInFlightRef.current = true;
+      try {
+        const fresh = await refreshCloudSession(stored);
+        if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) return;
+        const manifest = await fetchCloudManifest(fresh.accessToken);
+        if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) return;
+        // Authoritative SHA check against the atomic IndexedDB snapshot itself
+        if (isCloudSnapshotUpToDate(cloudSnapshotRef.current, manifest.sha256, false)) {
+          return;
+        }
+        const rawText = await fetchVerifiedCloudBundle(fresh.accessToken, manifest);
+        if (!isCloudEpochActive(startEpoch, cloudEpochRef.current)) return;
+        await applyCloudBundleText(rawText, manifest.sha256, startEpoch);
+      } catch {
+        // Retain last good local/cloud data on offline/auth/validation failure
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    };
+    void runRootCloudSync();
+    const onFocus = () => void runRootCloudSync();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void runRootCloudSync();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isBootstrapping, applyCloudBundleText]);
 
   useEffect(() => {
     if (isBootstrapping || !isLoopbackOrigin()) return;
@@ -1076,14 +1345,24 @@ export function VBLineupV2Panel() {
         Analize başlamak için yerel maç ve kalibrasyon dosyalarınızı Veri
         Merkezi&apos;nden içe aktarın.
       </p>
-      <button
-        type="button"
-        onClick={() => setActiveTab("settings")}
-        className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
-      >
-        <Upload className="w-4 h-4" />
-        İçe Aktar
-      </button>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setActiveTab("settings")}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
+        >
+          <Upload className="w-4 h-4" />
+          İçe Aktar
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("settings")}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition-colors cursor-pointer"
+        >
+          <Database className="w-4 h-4" />
+          Buluttan Giriş Yap
+        </button>
+      </div>
     </div>
   );
 
@@ -2222,6 +2501,9 @@ export function VBLineupV2Panel() {
               onCommitBaseline={handleCommitBaseline}
               onCommitSetterEnrichment={handleCommitSetterEnrichment}
               onCommitSetterBaseline={handleCommitSetterBaseline}
+              getCloudEpoch={getCloudEpoch}
+              onApplyCloudBundle={applyCloudBundleText}
+              onClearCloudCache={handleClearCloudCache}
               onRestoreBackup={handleRestoreBackup}
               onClearAll={handleClearAll}
             />

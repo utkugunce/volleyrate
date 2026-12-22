@@ -22,6 +22,7 @@ import {
   VolleyRatePreferences,
 } from "@/lib/data-center";
 import { LocalSyncUiState } from "@/lib/local-sync";
+import { CloudSyncCard } from "./CloudSyncCard";
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
@@ -59,6 +60,13 @@ interface DataCenterViewProps {
   onCommitBaseline: (next: VBLineupBaseline) => Promise<void>;
   onCommitSetterEnrichment?: (next: SetterEnrichmentFile) => Promise<void>;
   onCommitSetterBaseline?: (next: SetterFrozenBaselineBundle) => Promise<void>;
+  getCloudEpoch?: () => number;
+  onApplyCloudBundle?: (
+    rawBundleText: string,
+    sha256: string,
+    expectedEpoch?: number
+  ) => Promise<{ applied: boolean; reason?: string }>;
+  onClearCloudCache?: () => Promise<void>;
   onRestoreBackup: (params: {
     matches: VBLineupMatchRaw[];
     baseline: VBLineupBaseline | null;
@@ -101,6 +109,9 @@ export function DataCenterView({
   onCommitBaseline,
   onCommitSetterEnrichment,
   onCommitSetterBaseline,
+  getCloudEpoch,
+  onApplyCloudBundle,
+  onClearCloudCache,
   onRestoreBackup,
   onClearAll,
 }: DataCenterViewProps) {
@@ -337,6 +348,18 @@ export function DataCenterView({
           {VBLINEUP_ENGINE_VERSION}
         </span>
       </div>
+
+      {/* Private Cross-Device Cloud Sync (Owner-only) */}
+      <CloudSyncCard
+        getCloudEpoch={getCloudEpoch}
+        onClearCloudCache={onClearCloudCache}
+        onApplyCloudBundle={async (rawBundleText, sha256, expectedEpoch) => {
+          if (onApplyCloudBundle) {
+            return onApplyCloudBundle(rawBundleText, sha256, expectedEpoch);
+          }
+          return { applied: false, reason: "no_handler" };
+        }}
+      />
 
       {/* Feedback */}
       {localSync?.isLocalOrigin && (
