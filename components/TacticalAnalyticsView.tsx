@@ -13,10 +13,16 @@ import {
   TacticalAnalyticsReport,
   TacticalTeamProfile,
 } from "@/lib/tactical-analytics";
+import {
+  buildTeamRatingSeasonSummaries,
+  TEAM_RATING_ENGINE_VERSION,
+  TeamMatchRatingV1,
+} from "@/lib/scoring-team-v1";
 import { Position } from "@/lib/types";
 
 interface TacticalAnalyticsViewProps {
   report: TacticalAnalyticsReport;
+  teamRatings?: TeamMatchRatingV1[];
 }
 
 const POS_LIST: Position[] = ["OH", "OPP", "MB", "S"];
@@ -89,12 +95,25 @@ function CompareBar({
   );
 }
 
-export function TacticalAnalyticsView({ report }: TacticalAnalyticsViewProps) {
+export function TacticalAnalyticsView({
+  report,
+  teamRatings,
+}: TacticalAnalyticsViewProps) {
   const { teams, league, unavailableMetrics } = report;
   const [teamAName, setTeamAName] = useState<string>(teams[0]?.team ?? "");
   const [teamBName, setTeamBName] = useState<string>(
     teams[1]?.team ?? teams[0]?.team ?? ""
   );
+
+  const v1ByTeam = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof buildTeamRatingSeasonSummaries>[number]>();
+    if (teamRatings && teamRatings.length > 0) {
+      for (const s of buildTeamRatingSeasonSummaries(teamRatings)) {
+        map.set(s.team, s);
+      }
+    }
+    return map;
+  }, [teamRatings]);
 
   const teamA: TacticalTeamProfile | undefined = useMemo(
     () => teams.find((t) => t.team === teamAName) ?? teams[0],
@@ -133,6 +152,40 @@ export function TacticalAnalyticsView({ report }: TacticalAnalyticsViewProps) {
           Blk {league.blocksPerSet}/s
         </span>
       </div>
+
+      {/* Shared Team Rating v1 Pilot Context Strip */}
+      {v1ByTeam.size > 0 && teamA && teamB && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {[teamA.team, teamB.team].map((tName, i) => {
+            const s = v1ByTeam.get(tName);
+            if (!s) return null;
+            const avgExp =
+              s.history.reduce((sum, r) => sum + r.expectedWinProb, 0) /
+              Math.max(1, s.history.length);
+            return (
+              <div
+                key={`${tName}-${i}`}
+                className="rounded-xl bg-zinc-900/70 border border-cyan-500/20 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                    Takım Puanı v1 (Deneysel) · {TEAM_RATING_ENGINE_VERSION}
+                  </div>
+                  <div className="font-semibold text-zinc-100 truncate mt-0.5">
+                    {s.team}{" "}
+                    <span className="text-[10px] font-mono text-zinc-400">
+                      ({s.wins}G–{s.losses}M · Son 5: {(s.last5AvgRating ?? 0).toFixed(2)} · Bekl. %{Math.round(avgExp * 100)})
+                    </span>
+                  </div>
+                </div>
+                <span className="font-mono text-sm font-bold text-emerald-300 px-2 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 shrink-0">
+                  {s.avgRating.toFixed(2)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Head-to-Head Matchup Comparison */}
       {teamA && teamB && (

@@ -20,6 +20,11 @@ import {
   TEAM_METRIC_PROVENANCE,
   TeamAnalyticsSummary,
 } from "@/lib/team-analytics";
+import {
+  buildTeamRatingSeasonSummaries,
+  TEAM_RATING_ENGINE_VERSION,
+  TeamMatchRatingV1,
+} from "@/lib/scoring-team-v1";
 import { VBLineupNormalizedMatch } from "@/lib/vblineup-adapter";
 
 type TeamSubView = "rankings" | "profile" | "compare";
@@ -36,6 +41,7 @@ interface TeamsViewProps {
   teams: TeamAnalyticsSummary[];
   leagueAvg: LeagueTeamAverages;
   allMatches: VBLineupNormalizedMatch[];
+  teamRatings?: TeamMatchRatingV1[];
   onOpenMatch: (matchId: string) => void;
   onOpenPlayer: (teamName: string, playerId: string) => void;
 }
@@ -62,6 +68,7 @@ export function TeamsView({
   teams,
   leagueAvg,
   allMatches,
+  teamRatings,
   onOpenMatch,
   onOpenPlayer,
 }: TeamsViewProps) {
@@ -70,6 +77,11 @@ export function TeamsView({
   const [selectedTeamName, setSelectedTeamName] = useState<string>("");
   const [compareAName, setCompareAName] = useState<string>("");
   const [compareBName, setCompareBName] = useState<string>("");
+
+  const teamV1Summaries = useMemo(
+    () => (teamRatings && teamRatings.length > 0 ? buildTeamRatingSeasonSummaries(teamRatings) : []),
+    [teamRatings]
+  );
 
   const sortedTeams = useMemo(() => {
     return [...teams].sort((a, b) => {
@@ -822,6 +834,72 @@ export function TeamsView({
           H2H Kıyas
         </button>
       </div>
+
+      {subView === "rankings" && teamV1Summaries.length > 0 && (
+        <section className="rounded-xl bg-zinc-900/70 border border-cyan-500/20 overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-xs font-bold text-zinc-100 flex items-center gap-1.5">
+                Takım Puanı v1 (Deneysel · Analitik Sıralama)
+              </h3>
+              <p className="text-[10px] text-zinc-500 mt-0.5">
+                {TEAM_RATING_ENGINE_VERSION} · Simetrik 2.5–9.5 ölçek · Resmî puan durumunu değiştirmez
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-[10px] text-zinc-500 border-b border-zinc-800/70">
+                  <th className="py-1.5 px-3 text-left font-medium">#</th>
+                  <th className="py-1.5 px-2 text-left font-medium">Takım</th>
+                  <th className="py-1.5 px-2 text-center font-medium">G–M</th>
+                  <th className="py-1.5 px-2 text-right font-medium">Sezon</th>
+                  <th className="py-1.5 px-2 text-right font-medium">Son 5</th>
+                  <th className="py-1.5 px-2 text-right font-medium hidden sm:table-cell">Ev</th>
+                  <th className="py-1.5 px-2 text-right font-medium hidden sm:table-cell">Dep</th>
+                  <th className="py-1.5 px-3 text-right font-medium">Elo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/40 font-mono">
+                {teamV1Summaries.map((s, idx) => (
+                  <tr
+                    key={s.team}
+                    onClick={() => {
+                      setSelectedTeamName(s.team);
+                      setSubView("profile");
+                    }}
+                    className="hover:bg-zinc-800/35 cursor-pointer"
+                  >
+                    <td className="py-1.5 px-3 text-zinc-500">{idx + 1}</td>
+                    <td className="py-1.5 px-2 font-sans font-semibold text-zinc-100 truncate max-w-[160px]">
+                      {s.team}
+                    </td>
+                    <td className="py-1.5 px-2 text-center text-zinc-300">
+                      {s.wins}–{s.losses}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-bold text-emerald-300">
+                      {s.avgRating.toFixed(2)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-cyan-300">
+                      {s.last5AvgRating !== null ? s.last5AvgRating.toFixed(2) : "—"}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-zinc-300 hidden sm:table-cell">
+                      {s.homeAvgRating !== null ? s.homeAvgRating.toFixed(2) : "—"}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-zinc-300 hidden sm:table-cell">
+                      {s.awayAvgRating !== null ? s.awayAvgRating.toFixed(2) : "—"}
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-zinc-400">
+                      {Math.round(s.currentElo)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {subView === "rankings"
         ? renderRankings()
