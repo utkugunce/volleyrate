@@ -70,7 +70,6 @@ function main() {
   const allDates = Array.from(new Set(matches.map((m) => m.matchDate))).sort();
   const splitDate = allDates[Math.floor(allDates.length * 0.58)];
   const trainMatches = matches.filter((m) => m.matchDate < splitDate && m.matchId !== MATCH_94_ID);
-  const holdoutMatches = matches.filter((m) => m.matchDate >= splitDate || m.matchId === MATCH_94_ID);
 
   const trainItems = trainMatches.flatMap((m) =>
     [m.home, m.away].flatMap((t) =>

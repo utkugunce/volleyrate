@@ -27,8 +27,10 @@ export interface RallyTouch {
   playerId: string;
   skill: RallySkill;
   quality: string | null;
-  /** Only populated when verified attack zone data exists (e.g., "4", "2", "pipe"). */
+  /** Attack location/zone on court (e.g., "4", "2", "pipe") — distinct from player row status. */
   attackZone?: string | null;
+  /** Verified front/back-row status of attacker at touch time (independent of attackZone). */
+  playerRowStatus?: "front" | "back" | null;
   /** Only populated when verified 6-player lineup-at-touch exists. */
   lineupAtTouch?: string[] | null;
 }
