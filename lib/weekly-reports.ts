@@ -2,6 +2,7 @@ import {
   ratePlayerUnified,
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
+  UnifiedRatedPlayer,
 } from "./rating-router";
 import { PreMatchTeamContext } from "./scoring-setter-v1-context";
 import {
@@ -111,6 +112,7 @@ export function buildWeeklyReport(
     setterEnrichment?: SetterEnrichmentFile | null;
     setterBaseline?: SetterFrozenBaselineBundle | null;
     teamRatings?: TeamMatchRatingV1[];
+    ratingCache?: Map<string, UnifiedRatedPlayer>;
   }
 ): WeeklyReportData {
   const teamRatingMap = new Map<string, TeamMatchRatingV1>();
@@ -180,6 +182,7 @@ export function buildWeeklyReport(
           preCtx: setterOpts?.preCtx,
           setterEnrichment: setterOpts?.setterEnrichment,
           setterBaseline: setterOpts?.setterBaseline,
+          ratingCache: setterOpts?.ratingCache,
         });
         const setsPlayed = p.setsPlayed ?? 0;
         const key = `${s.side.name}::${p.playerId}`;

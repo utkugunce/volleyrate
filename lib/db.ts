@@ -534,6 +534,107 @@ export async function dbSaveCloudSnapshotAtomic(
  * Removes ONLY the separate cloud snapshot in one IndexedDB transaction.
  * Local/manual matches, baselines, watchlist, overrides and notes stay intact.
  */
+export interface BootstrapState<
+  TSetterEnrich = unknown,
+  TSetterBase = unknown,
+  TLiberoEnrich = unknown,
+  TLiberoBase = unknown,
+> {
+  matches: VBLineupMatchRaw[];
+  baseline: VBLineupBaseline | null;
+  watchlist: Record<string, WatchlistItem>;
+  meta: DataCenterMeta | null;
+  setterEnrichment: TSetterEnrich | null;
+  setterBaseline: TSetterBase | null;
+  playerOverrides: Record<string, Position>;
+  liberoEnrichment: TLiberoEnrich | null;
+  liberoBaseline: TLiberoBase | null;
+  cloudSnapshot: CloudSnapshotRecord | null;
+}
+
+/**
+ * Loads all 10 persisted VolleyRate state keys in a SINGLE IndexedDB connection
+ * and a SINGLE readonly transaction (instead of 10 parallel openDB/close cycles).
+ */
+export async function dbLoadBootstrapState<
+  TSetterEnrich = unknown,
+  TSetterBase = unknown,
+  TLiberoEnrich = unknown,
+  TLiberoBase = unknown,
+>(): Promise<BootstrapState<TSetterEnrich, TSetterBase, TLiberoEnrich, TLiberoBase>> {
+  const empty: BootstrapState<TSetterEnrich, TSetterBase, TLiberoEnrich, TLiberoBase> = {
+    matches: [],
+    baseline: null,
+    watchlist: {},
+    meta: null,
+    setterEnrichment: null,
+    setterBaseline: null,
+    playerOverrides: {},
+    liberoEnrichment: null,
+    liberoBaseline: null,
+    cloudSnapshot: null,
+  };
+  if (!isIndexedDBAvailable()) return empty;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDB();
+    const readAll = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const tx = db!.transaction(STORE_META, "readonly");
+      const store = tx.objectStore(STORE_META);
+      const keys = [
+        META_VBLINEUP_MATCHES_KEY,
+        META_VBLINEUP_BASELINE_KEY,
+        META_WATCHLIST_KEY,
+        META_DATA_CENTER_KEY,
+        META_SETTER_ENRICHMENT_KEY,
+        META_SETTER_BASELINE_KEY,
+        META_OVERRIDES_KEY,
+        META_LIBERO_ENRICHMENT_KEY,
+        META_LIBERO_BASELINE_KEY,
+        META_CLOUD_SNAPSHOT_KEY,
+      ];
+      const out: Record<string, unknown> = {};
+      for (const k of keys) {
+        const req = store.get(k);
+        req.onsuccess = () => {
+          out[k] = req.result?.value;
+        };
+      }
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = () => reject(tx.error ?? new Error("Bootstrap transaction failed."));
+    });
+
+    const mRaw = readAll[META_VBLINEUP_MATCHES_KEY];
+    const bRaw = readAll[META_VBLINEUP_BASELINE_KEY] as VBLineupBaseline | undefined;
+    const wRaw = readAll[META_WATCHLIST_KEY];
+    const metaRaw = readAll[META_DATA_CENTER_KEY];
+    const seRaw = readAll[META_SETTER_ENRICHMENT_KEY];
+    const sbRaw = readAll[META_SETTER_BASELINE_KEY];
+    const poRaw = readAll[META_OVERRIDES_KEY];
+    const leRaw = readAll[META_LIBERO_ENRICHMENT_KEY];
+    const lbRaw = readAll[META_LIBERO_BASELINE_KEY];
+    const csRaw = readAll[META_CLOUD_SNAPSHOT_KEY] as CloudSnapshotRecord | undefined;
+
+    return {
+      matches: Array.isArray(mRaw) ? (mRaw as VBLineupMatchRaw[]) : [],
+      baseline: bRaw && typeof bRaw === "object" && bRaw.baselineVersion ? bRaw : null,
+      watchlist: wRaw && typeof wRaw === "object" ? (wRaw as Record<string, WatchlistItem>) : {},
+      meta: metaRaw && typeof metaRaw === "object" ? (metaRaw as DataCenterMeta) : null,
+      setterEnrichment: seRaw && typeof seRaw === "object" ? (seRaw as TSetterEnrich) : null,
+      setterBaseline: sbRaw && typeof sbRaw === "object" ? (sbRaw as TSetterBase) : null,
+      playerOverrides: poRaw && typeof poRaw === "object" ? (poRaw as Record<string, Position>) : {},
+      liberoEnrichment: leRaw && typeof leRaw === "object" ? (leRaw as TLiberoEnrich) : null,
+      liberoBaseline: lbRaw && typeof lbRaw === "object" ? (lbRaw as TLiberoBase) : null,
+      cloudSnapshot:
+        csRaw && typeof csRaw === "object" && Array.isArray(csRaw.matches) ? csRaw : null,
+    };
+  } catch {
+    return empty;
+  } finally {
+    db?.close();
+  }
+}
+
 export async function dbClearCloudSnapshotAtomic(): Promise<void> {
   if (!isIndexedDBAvailable()) return;
   const db = await openDB();

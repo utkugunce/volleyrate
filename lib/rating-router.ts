@@ -72,7 +72,15 @@ export function ratePlayerUnified(params: {
   preCtx?: Map<string, PreMatchTeamContext>;
   setterEnrichment?: SetterEnrichmentFile | null;
   setterBaseline?: SetterFrozenBaselineBundle | null;
+  ratingCache?: Map<string, UnifiedRatedPlayer>;
 }): UnifiedRatedPlayer {
+  const cacheKey = params.ratingCache
+    ? `${params.matchId}::${params.teamName}::${params.player.playerId}`
+    : null;
+  if (cacheKey && params.ratingCache?.has(cacheKey)) {
+    return params.ratingCache.get(cacheKey)!;
+  }
+
   const baseV2 = rateVBLineupPlayer(params.player, params.v2Baseline);
 
   if (
@@ -80,6 +88,7 @@ export function ratePlayerUnified(params: {
     !params.setterEnrichment ||
     !params.setterBaseline
   ) {
+    if (cacheKey && params.ratingCache) params.ratingCache.set(cacheKey, baseV2);
     return baseV2;
   }
 
@@ -103,7 +112,7 @@ export function ratePlayerUnified(params: {
     params.v2Baseline
   );
 
-  return {
+  const out: UnifiedRatedPlayer = {
     ...baseV2,
     engineVersion: sr.engineVersion,
     baselineVersion: sr.baselineVersion,
@@ -120,4 +129,6 @@ export function ratePlayerUnified(params: {
     displayRating: sr.displayRating,
     setterV1: sr,
   };
+  if (cacheKey && params.ratingCache) params.ratingCache.set(cacheKey, out);
+  return out;
 }
