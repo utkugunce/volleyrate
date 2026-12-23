@@ -2,6 +2,7 @@ import {
   ratePlayerUnified,
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
+  UnifiedRatedPlayer,
 } from "./rating-router";
 import { PreMatchTeamContext } from "./scoring-setter-v1-context";
 import { VBLineupBaseline } from "./scoring-vblineup-v2";
@@ -146,6 +147,7 @@ export function buildTeamAnalytics(
     preCtx?: Map<string, PreMatchTeamContext>;
     setterEnrichment?: SetterEnrichmentFile | null;
     setterBaseline?: SetterFrozenBaselineBundle | null;
+    ratingCache?: Map<string, UnifiedRatedPlayer>;
   }
 ): {
   teams: TeamAnalyticsSummary[];
@@ -314,6 +316,7 @@ export function buildTeamAnalytics(
           preCtx: setterOpts?.preCtx,
           setterEnrichment: setterOpts?.setterEnrichment,
           setterBaseline: setterOpts?.setterBaseline,
+          ratingCache: setterOpts?.ratingCache,
         });
         const pts = p.points ?? 0;
         const aces = p.aces ?? 0;

@@ -14,6 +14,7 @@ import {
 import {
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
+  UnifiedRatedPlayer,
 } from "@/lib/rating-router";
 import { PreMatchTeamContext } from "@/lib/scoring-setter-v1-context";
 import { ScoutingPlayerRecord } from "@/lib/player-scouting";
@@ -40,6 +41,7 @@ interface WeeklyReportViewProps {
   setterEnrichment?: SetterEnrichmentFile | null;
   setterBaseline?: SetterFrozenBaselineBundle | null;
   teamRatings?: TeamMatchRatingV1[];
+  ratingCache?: Map<string, UnifiedRatedPlayer>;
   onOpenMatch: (matchId: string) => void;
   onOpenPlayer: (teamName: string, playerId: string) => void;
 }
@@ -55,6 +57,7 @@ export function WeeklyReportView({
   setterEnrichment,
   setterBaseline,
   teamRatings,
+  ratingCache,
   onOpenMatch,
   onOpenPlayer,
 }: WeeklyReportViewProps) {
@@ -71,7 +74,7 @@ export function WeeklyReportView({
         baseline,
         scoutingProfiles,
         minSets,
-        { preCtx, setterEnrichment, setterBaseline, teamRatings }
+        { preCtx, setterEnrichment, setterBaseline, teamRatings, ratingCache }
       ),
     [
       allMatches,
@@ -83,6 +86,7 @@ export function WeeklyReportView({
       setterEnrichment,
       setterBaseline,
       teamRatings,
+      ratingCache,
     ]
   );
 

@@ -2,6 +2,7 @@ import {
   ratePlayerUnified,
   SetterEnrichmentFile,
   SetterFrozenBaselineBundle,
+  UnifiedRatedPlayer,
 } from "./rating-router";
 import { PreMatchTeamContext } from "./scoring-setter-v1-context";
 import {
@@ -92,6 +93,7 @@ export function buildScoutingProfiles(
     preCtx?: Map<string, PreMatchTeamContext>;
     setterEnrichment?: SetterEnrichmentFile | null;
     setterBaseline?: SetterFrozenBaselineBundle | null;
+    ratingCache?: Map<string, UnifiedRatedPlayer>;
   }
 ): ScoutingPlayerRecord[] {
   type Acc = {
@@ -145,6 +147,7 @@ export function buildScoutingProfiles(
           preCtx: setterOpts?.preCtx,
           setterEnrichment: setterOpts?.setterEnrichment,
           setterBaseline: setterOpts?.setterBaseline,
+          ratingCache: setterOpts?.ratingCache,
         });
         const key = `${side.name}::${p.playerId}`;
         let acc = map.get(key);
