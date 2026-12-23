@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ratePlayerUnified, UnifiedRatedPlayer } from "../lib/rating-router";
 import {
   estimateAssistAttemptInterval,
   fitSetterV1Baseline,
@@ -194,4 +195,41 @@ test("setter-v1 fitSetterV1Baseline uses only passed training rows (no leakage)"
   assert.equal(bl.calibrated, true);
   assert.equal(bl.calibrationMatches, 2);
   assert.equal(bl.assistPct.median, 45);
+});
+
+test("shared rating cache exactly matches uncached results and separates match/team/player keys", () => {
+  const player = makeSetter();
+  const params = {
+    player,
+    matchId: "vblineup:m1",
+    teamName: "Team A",
+    v2Baseline: VBLINEUP_FALLBACK_BASELINE,
+    setterEnrichment: { rows: { "test-setter::vblineup:m1": makeEnrichment() } },
+    setterBaseline: SETTER_V1_FALLBACK_BASELINE,
+  };
+  const ratingCache = new Map<string, UnifiedRatedPlayer>();
+  const entries = [
+    params,
+    { ...params, matchId: "vblineup:m2" },
+    { ...params, teamName: "Team B" },
+    { ...params, player: makeSetter({ playerId: "other", position: "OH" }) },
+  ];
+  for (const entry of entries) {
+    const expected = ratePlayerUnified(entry);
+    const cached = ratePlayerUnified({ ...entry, ratingCache });
+    assert.deepEqual(cached, expected);
+    assert.equal(ratePlayerUnified({ ...entry, ratingCache }), cached);
+  }
+  assert.equal(ratingCache.size, entries.length);
+
+  // The root memo replaces the map when a scoring input changes. Confirm a
+  // fresh map computes the updated enrichment rather than retaining the old score.
+  const changed = {
+    ...params,
+    setterEnrichment: { rows: { "test-setter::vblineup:m1": makeEnrichment({ assist_pct: 60 }) } },
+  };
+  const newCache = new Map<string, UnifiedRatedPlayer>();
+  const updated = ratePlayerUnified({ ...changed, ratingCache: newCache });
+  assert.deepEqual(updated, ratePlayerUnified(changed));
+  assert.notEqual(updated.exactRating, ratePlayerUnified(params).exactRating);
 });

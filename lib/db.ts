@@ -229,30 +229,36 @@ export async function dbLoadHistoryWithMigration(
   }
 }
 
+function loadLegacyPlayerOverrides(): Record<string, Position> {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, Position>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function dbLoadPlayerOverrides(): Promise<
   Record<string, Position>
 > {
-  if (!isIndexedDBAvailable()) {
-    try {
-      const raw = window.localStorage.getItem(LEGACY_OVERRIDES_KEY);
-      if (!raw) return {};
-      return JSON.parse(raw) as Record<string, Position>;
-    } catch {
-      return {};
-    }
-  }
-
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDB();
+    if (!isIndexedDBAvailable()) return loadLegacyPlayerOverrides();
+    db = await openDB();
     const saved = await getMeta<Record<string, Position>>(
       db,
       META_OVERRIDES_KEY
     );
-    db.close();
     if (saved && typeof saved === "object") return saved;
     return {};
   } catch {
-    return {};
+    return loadLegacyPlayerOverrides();
+  } finally {
+    db?.close();
   }
 }
 
@@ -574,9 +580,11 @@ export async function dbLoadBootstrapState<
     liberoBaseline: null,
     cloudSnapshot: null,
   };
-  if (!isIndexedDBAvailable()) return empty;
   let db: IDBDatabase | null = null;
   try {
+    if (!isIndexedDBAvailable()) {
+      return { ...empty, playerOverrides: loadLegacyPlayerOverrides() };
+    }
     db = await openDB();
     const readAll = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const tx = db!.transaction(STORE_META, "readonly");
@@ -602,6 +610,7 @@ export async function dbLoadBootstrapState<
       }
       tx.oncomplete = () => resolve(out);
       tx.onerror = () => reject(tx.error ?? new Error("Bootstrap transaction failed."));
+      tx.onabort = () => reject(tx.error ?? new Error("Bootstrap transaction aborted."));
     });
 
     const mRaw = readAll[META_VBLINEUP_MATCHES_KEY];
@@ -629,7 +638,7 @@ export async function dbLoadBootstrapState<
         csRaw && typeof csRaw === "object" && Array.isArray(csRaw.matches) ? csRaw : null,
     };
   } catch {
-    return empty;
+    return { ...empty, playerOverrides: loadLegacyPlayerOverrides() };
   } finally {
     db?.close();
   }
