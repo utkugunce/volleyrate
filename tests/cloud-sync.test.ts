@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { dbLoadBootstrapState, LEGACY_OVERRIDES_KEY } from "../lib/db";
 import {
   CLOUD_MANIFEST_FORMAT,
   EXPECTED_OWNER_UID,
@@ -220,4 +221,123 @@ test("isCloudEpochActive invalidates delayed downloads after sign-out", () => {
   const startEpoch = 1;
   assert.equal(isCloudEpochActive(startEpoch, 1), true);
   assert.equal(isCloudEpochActive(startEpoch, 2), false);
+});
+
+// Mock the browser persistence boundary used by the production bootstrap entry
+// point. No real user data, browser storage, or external service is touched.
+function withBootstrapWindow(windowMock: object, run: () => Promise<void>): Promise<void> {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: windowMock });
+  return run().finally(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+}
+
+const savedOverrides = { "sample-player": "L" };
+function legacyStorage(raw: string | null = JSON.stringify(savedOverrides)) {
+  return { getItem: (key: string) => key === LEGACY_OVERRIDES_KEY ? raw : null };
+}
+
+test("bootstrap restores legacy player overrides without IndexedDB", async () => {
+  await withBootstrapWindow({ localStorage: legacyStorage() }, async () => {
+    const state = await dbLoadBootstrapState();
+    assert.deepEqual(state.playerOverrides, savedOverrides);
+    assert.deepEqual(state.matches, []);
+    assert.equal(state.cloudSnapshot, null);
+  });
+});
+
+test("bootstrap restores overrides if IndexedDB open fails", async () => {
+  await withBootstrapWindow({
+    localStorage: legacyStorage(),
+    indexedDB: { open() {
+      const req = { error: new Error("open failed"), onerror: () => {} };
+      queueMicrotask(() => req.onerror());
+      return req;
+    } },
+  }, async () => {
+    assert.deepEqual((await dbLoadBootstrapState()).playerOverrides, savedOverrides);
+  });
+});
+
+test("bootstrap resolves aborted read transaction, closes DB, and restores fallback", { timeout: 1000 }, async () => {
+  let closed = 0;
+  let opened = 0;
+  const tx = {
+    error: null,
+    objectStore: () => ({ get: () => ({}) }),
+    onabort: () => {},
+  };
+  const db = {
+    transaction: () => {
+      queueMicrotask(() => tx.onabort());
+      return tx;
+    },
+    close: () => { closed++; },
+  };
+  await withBootstrapWindow({
+    localStorage: legacyStorage(),
+    indexedDB: { open() {
+      opened++;
+      const req = { result: db, onsuccess: () => {} };
+      queueMicrotask(() => req.onsuccess());
+      return req;
+    } },
+  }, async () => {
+    const state = await dbLoadBootstrapState();
+    assert.deepEqual(state.playerOverrides, savedOverrides);
+    assert.equal(state.cloudSnapshot, null);
+    assert.equal(opened, 1);
+    assert.equal(closed, 1);
+  });
+});
+
+test("successful bootstrap prefers persisted IndexedDB overrides over stale legacy backup", async () => {
+  const authoritative = { "sample-player": "OH" };
+  let requests = 0;
+  let closed = 0;
+  const tx = {
+    oncomplete: () => {},
+    objectStore: () => ({
+      get(key: string) {
+        requests++;
+        const req = {
+          result: key === "player_overrides_v1" ? { value: authoritative } : undefined,
+          onsuccess: () => {},
+        };
+        queueMicrotask(() => req.onsuccess());
+        return req;
+      },
+    }),
+  };
+  const db = {
+    transaction: () => {
+      setTimeout(() => tx.oncomplete(), 0);
+      return tx;
+    },
+    close: () => { closed++; },
+  };
+  await withBootstrapWindow({
+    localStorage: legacyStorage(),
+    indexedDB: { open() {
+      const req = { result: db, onsuccess: () => {} };
+      queueMicrotask(() => req.onsuccess());
+      return req;
+    } },
+  }, async () => {
+    const state = await dbLoadBootstrapState();
+    assert.deepEqual(state.playerOverrides, authoritative);
+    assert.equal(requests, 10);
+    assert.equal(closed, 1);
+  });
+});
+
+test("malformed or blocked legacy storage leaves bootstrap safely empty", async () => {
+  for (const localStorage of [legacyStorage("invalid json"), legacyStorage("null"),
+    legacyStorage("[]"), { getItem() { throw new Error("storage blocked"); } }]) {
+    await withBootstrapWindow({ localStorage }, async () => {
+      assert.deepEqual((await dbLoadBootstrapState()).playerOverrides, {});
+    });
+  }
 });
