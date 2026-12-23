@@ -26,19 +26,11 @@ import {
   X,
 } from "lucide-react";
 import {
+  CloudSnapshotRecord,
   DataCenterMeta,
   dbClearCloudSnapshotAtomic,
-  dbLoadCloudSnapshot,
-  dbLoadDataCenterMeta,
-  dbLoadLiberoBaseline,
-  dbLoadLiberoEnrichment,
-  dbLoadPlayerOverrides,
-  dbLoadSetterBaseline,
+  dbLoadBootstrapState,
   dbSaveCloudSnapshotAtomic,
-  dbLoadSetterEnrichment,
-  dbLoadVBLineupBaseline,
-  dbLoadVBLineupDataset,
-  dbLoadWatchlist,
   dbSaveDataCenterMeta,
   dbSaveLiberoBaseline,
   dbSaveLiberoEnrichment,
@@ -117,7 +109,6 @@ import {
   isCloudSnapshotUpToDate,
   LocalDatasetsBundle,
 } from "@/lib/cloud-snapshot";
-import { CloudSnapshotRecord } from "@/lib/db";
 import { LiberoPilotView } from "./LiberoPilotView";
 import { LiberoEnrichmentFile } from "@/lib/libero-comparison";
 import { NextGenBaseline } from "@/lib/scoring-nextgen-pilot";
@@ -346,57 +337,40 @@ export function VBLineupV2Panel() {
     }
   };
 
-  // Load persisted data from IndexedDB on mount (independent manual/local + atomic cloud snapshot)
+  // Load persisted data in a SINGLE IndexedDB connection & readonly transaction
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const [
-          mList,
-          bLoaded,
-          wLoaded,
-          metaLoaded,
-          sEnrich,
-          sBase,
-          pOverrides,
-          lEnrich,
-          lBase,
-          cloudLoaded,
-        ] = await Promise.all([
-          dbLoadVBLineupDataset(),
-          dbLoadVBLineupBaseline(),
-          dbLoadWatchlist(),
-          dbLoadDataCenterMeta(),
-          dbLoadSetterEnrichment<SetterEnrichmentFile>(),
-          dbLoadSetterBaseline<SetterFrozenBaselineBundle>(),
-          dbLoadPlayerOverrides(),
-          dbLoadLiberoEnrichment<LiberoEnrichmentFile>(),
-          dbLoadLiberoBaseline<NextGenBaseline>(),
-          dbLoadCloudSnapshot().catch(() => null),
-        ]);
+        const boot = await dbLoadBootstrapState<
+          SetterEnrichmentFile,
+          SetterFrozenBaselineBundle,
+          LiberoEnrichmentFile,
+          NextGenBaseline
+        >();
         if (cancelled) return;
         const localBundle: LocalDatasetsBundle = {
-          matches: mList,
-          baseline: bLoaded,
-          setterEnrichment: sEnrich,
-          setterBaseline: sBase,
-          liberoEnrichment: lEnrich,
-          liberoBaseline: lBase,
+          matches: boot.matches,
+          baseline: boot.baseline,
+          setterEnrichment: boot.setterEnrichment,
+          setterBaseline: boot.setterBaseline,
+          liberoEnrichment: boot.liberoEnrichment,
+          liberoBaseline: boot.liberoBaseline,
         };
         localDatasetsRef.current = localBundle;
-        cloudSnapshotRef.current = cloudLoaded;
-        const cloudBundle: LocalDatasetsBundle | null = cloudLoaded
+        cloudSnapshotRef.current = boot.cloudSnapshot;
+        const cloudBundle: LocalDatasetsBundle | null = boot.cloudSnapshot
           ? {
-              matches: cloudLoaded.matches,
-              baseline: cloudLoaded.baseline,
+              matches: boot.cloudSnapshot.matches,
+              baseline: boot.cloudSnapshot.baseline,
               setterEnrichment:
-                (cloudLoaded.setterEnrichment as SetterEnrichmentFile | null) ?? null,
+                (boot.cloudSnapshot.setterEnrichment as SetterEnrichmentFile | null) ?? null,
               setterBaseline:
-                (cloudLoaded.setterBaseline as SetterFrozenBaselineBundle | null) ?? null,
+                (boot.cloudSnapshot.setterBaseline as SetterFrozenBaselineBundle | null) ?? null,
               liberoEnrichment:
-                (cloudLoaded.liberoEnrichment as LiberoEnrichmentFile | null) ?? null,
+                (boot.cloudSnapshot.liberoEnrichment as LiberoEnrichmentFile | null) ?? null,
               liberoBaseline:
-                (cloudLoaded.liberoBaseline as NextGenBaseline | null) ?? null,
+                (boot.cloudSnapshot.liberoBaseline as NextGenBaseline | null) ?? null,
             }
           : null;
         const combined = deriveCombinedDatasets(localBundle, cloudBundle);
@@ -409,9 +383,9 @@ export function VBLineupV2Panel() {
         if (combined.setterBaseline) setSetterBaseline(combined.setterBaseline);
         if (combined.liberoEnrichment) setLiberoEnrichment(combined.liberoEnrichment);
         if (combined.liberoBaseline) setLiberoBaseline(combined.liberoBaseline);
-        if (wLoaded) setWatchlist(wLoaded);
-        if (metaLoaded) setDcMeta(metaLoaded);
-        if (pOverrides) setPlayerOverrides(pOverrides);
+        setWatchlist(boot.watchlist);
+        if (boot.meta) setDcMeta(boot.meta);
+        setPlayerOverrides(boot.playerOverrides);
       } finally {
         if (!cancelled) setIsBootstrapping(false);
       }
@@ -953,14 +927,15 @@ export function VBLineupV2Panel() {
     [leagueMatches, baseline, setterOpts]
   );
 
+  // Lazy tab-scoped analytics: skip heavy league-wide passes unless the tab is active
   const tacticalReport = useMemo(
-    () => buildTacticalAnalytics(leagueMatches),
-    [leagueMatches]
+    () => (activeTab === "tactical" ? buildTacticalAnalytics(leagueMatches) : null),
+    [activeTab, leagueMatches]
   );
 
   const oppAdjReport = useMemo(
-    () => buildOpponentAdjustedReport(leagueMatches),
-    [leagueMatches]
+    () => (activeTab === "oppadj" ? buildOpponentAdjustedReport(leagueMatches) : null),
+    [activeTab, leagueMatches]
   );
 
   const scoutingProfiles = useMemo(
@@ -2624,12 +2599,12 @@ export function VBLineupV2Panel() {
               onSelectProfile={setSelectedProfileKey}
               onOpenMatch={openMatch}
             />
-          ) : activeTab === "tactical" ? (
+          ) : activeTab === "tactical" && tacticalReport ? (
             <TacticalAnalyticsView
               report={tacticalReport}
               teamRatings={allTeamRatings}
             />
-          ) : activeTab === "oppadj" ? (
+          ) : activeTab === "oppadj" && oppAdjReport ? (
             <OpponentAdjustedView report={oppAdjReport} />
           ) : activeTab === "liberopilot" ? (
             <LiberoPilotView
